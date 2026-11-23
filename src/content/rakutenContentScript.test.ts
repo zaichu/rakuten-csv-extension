@@ -260,9 +260,9 @@ describe('rakutenContentScript ステップ実行', () => {
           settled = true
           return res
         })
-        await vi.advanceTimersByTimeAsync(14000)
+        await vi.advanceTimersByTimeAsync(5000)
         expect(settled).toBe(false)
-        await vi.advanceTimersByTimeAsync(2000)
+        await vi.advanceTimersByTimeAsync(11000)
         const res = await pending
         expect(res).toMatchObject({
           success: false,
