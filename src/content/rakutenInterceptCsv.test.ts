@@ -549,6 +549,7 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
       removeEventListener: vi.fn(),
     }
     ;(window as unknown as { navigation: unknown }).navigation = nav
+    const removeEventListenerSpy = vi.spyOn(document, 'removeEventListener')
 
     try {
       arm('nonce-restore-all')
@@ -556,13 +557,16 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
       expect(HTMLFormElement.prototype.requestSubmit).not.toBe(realRequestSubmit)
       expect(window.open).not.toBe(openSpy)
       expect(nav.addEventListener).toHaveBeenCalledWith('navigate', expect.any(Function))
+      const addedNavigateListener = nav.addEventListener.mock.calls[0][1]
 
       disarm()
 
       expect(HTMLFormElement.prototype.submit).toBe(realSubmit)
       expect(HTMLFormElement.prototype.requestSubmit).toBe(realRequestSubmit)
       expect(window.open).toBe(openSpy)
-      expect(nav.removeEventListener).toHaveBeenCalledWith('navigate', expect.any(Function))
+      expect(nav.removeEventListener).toHaveBeenCalledWith('navigate', addedNavigateListener)
+      expect(removeEventListenerSpy).toHaveBeenCalledWith('submit', expect.any(Function), true)
+      expect(removeEventListenerSpy).toHaveBeenCalledWith('click', expect.any(Function), true)
       expect(Object.prototype.hasOwnProperty.call(window.location, 'assign')).toBe(assignOwnBefore)
       expect(Object.prototype.hasOwnProperty.call(window.location, 'replace')).toBe(replaceOwnBefore)
       expect(Object.prototype.hasOwnProperty.call(window.location, 'href')).toBe(hrefOwnBefore)
@@ -584,10 +588,11 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
       expect(openSpy).toHaveBeenCalledTimes(1)
       expect(fetchSpy).not.toHaveBeenCalled()
     } finally {
+      disarm()
       if (openDescBefore) {
         Object.defineProperty(window, 'open', openDescBefore);
       } else {
-        try { delete (window as unknown as { open?: unknown }).open; } catch { /* ignore */ }
+        delete (window as unknown as { open?: unknown }).open;
       }
       delete (window as unknown as { navigation?: unknown }).navigation
     }
