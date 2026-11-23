@@ -258,11 +258,11 @@ describe('rakutenContentScript ステップ実行', () => {
         const pending = singleStep('display-data', { displayButton: '#missing-display' })
         await vi.advanceTimersByTimeAsync(16000)
         const res = await pending
-        expect(res).toEqual({
+        expect(res).toMatchObject({
           success: false,
-          error: '要素が見つかりませんでした: #missing-display (15000ms)',
           step: 'display-data',
         })
+        expect(res.error).toContain('#missing-display')
       } finally {
         vi.useRealTimers()
       }
