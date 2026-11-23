@@ -294,6 +294,11 @@ export interface PageReadyMessage extends ChromeMessage {
   readonly url: string;
 }
 
+export const CSV_INTERCEPT_ARM_TYPE = 'rakuten-csv-intercept:arm' as const;
+export const CSV_INTERCEPT_ARMED_TYPE = 'rakuten-csv-intercept:armed' as const;
+export const CSV_INTERCEPT_RESULT_TYPE = 'rakuten-csv-intercept:result' as const;
+export const CSV_INTERCEPT_DISARM_TYPE = 'rakuten-csv-intercept:disarm' as const;
+
 /**
  * CSVダウンロードのクリック直前 知らせるメッセージ
  */

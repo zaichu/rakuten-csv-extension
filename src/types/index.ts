@@ -45,6 +45,12 @@ export type {
   CsvInterceptResultMessage
 } from './extension';
 export { PAGE_TRANSITION_STEPS, isPageTransitionStep, CSV_DOWNLOAD_STEP_DEFINITIONS } from './extension';
+export {
+  CSV_INTERCEPT_ARM_TYPE,
+  CSV_INTERCEPT_ARMED_TYPE,
+  CSV_INTERCEPT_RESULT_TYPE,
+  CSV_INTERCEPT_DISARM_TYPE,
+} from './extension';
 
 // 楽天証券関連の型
 export type {

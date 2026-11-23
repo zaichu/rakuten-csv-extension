@@ -13,6 +13,12 @@ import type {
   CsvSelectors
 } from '../types';
 import { CSV_DOWNLOAD_STEP_DEFINITIONS } from '../types';
+import {
+  CSV_INTERCEPT_ARM_TYPE,
+  CSV_INTERCEPT_ARMED_TYPE,
+  CSV_INTERCEPT_DISARM_TYPE,
+  CSV_INTERCEPT_RESULT_TYPE,
+} from '../types/extension';
 import { RakutenUtils, DomUtils, sleep, decodeCsvBytes } from '../utils';
 
 /**
@@ -130,7 +136,7 @@ class RakutenCsvExtension {
             this.interceptListeners.clear();
           }
         }
-        window.postMessage({ type: 'rakuten-csv-intercept:disarm', nonce: message.payload?.nonce }, '*');
+        window.postMessage({ type: CSV_INTERCEPT_DISARM_TYPE, nonce: message.payload?.nonce }, '*');
         return { success: true, message: 'disarmed' };
 
       case 'extension-updated':
@@ -232,7 +238,7 @@ class RakutenCsvExtension {
           method?: string;
           error?: string;
         } | null;
-        if (!data || data.type !== 'rakuten-csv-intercept:result' || data.nonce !== n) {
+        if (!data || data.type !== CSV_INTERCEPT_RESULT_TYPE || data.nonce !== n) {
           return;
         }
         window.removeEventListener('message', resultListener);
@@ -272,7 +278,7 @@ class RakutenCsvExtension {
       window.addEventListener('message', resultListener);
     }
 
-    window.postMessage({ type: 'rakuten-csv-intercept:arm', nonce: n }, '*');
+    window.postMessage({ type: CSV_INTERCEPT_ARM_TYPE, nonce: n }, '*');
 
     return new Promise<DownloadResponse>((resolve) => {
       const timeout = window.setTimeout(() => {
@@ -282,7 +288,7 @@ class RakutenCsvExtension {
           window.removeEventListener('message', resultListener);
           this.interceptListeners.delete(n);
         }
-        window.postMessage({ type: 'rakuten-csv-intercept:disarm', nonce: n }, '*');
+        window.postMessage({ type: CSV_INTERCEPT_DISARM_TYPE, nonce: n }, '*');
         resolve({ success: false, error: '横取りなし / method=不明 / status=なし / contentType=不明' });
       }, 5000);
 
@@ -294,7 +300,7 @@ class RakutenCsvExtension {
           return;
         }
         const data = event.data as { type?: string; nonce?: string } | null;
-        if (!data || data.type !== 'rakuten-csv-intercept:armed' || data.nonce !== n) {
+        if (!data || data.type !== CSV_INTERCEPT_ARMED_TYPE || data.nonce !== n) {
           return;
         }
         window.clearTimeout(timeout);
