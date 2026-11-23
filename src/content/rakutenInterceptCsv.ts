@@ -1,4 +1,10 @@
 import { isHtmlResponse } from '../utils/csvDecoder';
+import {
+  CSV_INTERCEPT_ARM_TYPE,
+  CSV_INTERCEPT_ARMED_TYPE,
+  CSV_INTERCEPT_DISARM_TYPE,
+  CSV_INTERCEPT_RESULT_TYPE,
+} from '../types/extension';
 
 export type InterceptRequestType =
   | 'form-submit'
@@ -17,8 +23,8 @@ export interface InterceptResult {
   readonly error?: string;
 }
 
-const SIGNAL_TYPE = 'rakuten-csv-intercept:arm';
-const RESULT_TYPE = 'rakuten-csv-intercept:result';
+const SIGNAL_TYPE = CSV_INTERCEPT_ARM_TYPE;
+const RESULT_TYPE = CSV_INTERCEPT_RESULT_TYPE;
 
 let armed = false;
 let currentNonce: string | undefined;
@@ -479,7 +485,7 @@ export function arm(nonce?: string): void {
   intercepted = false;
   currentNonce = nonce;
 
-  window.postMessage({ type: 'rakuten-csv-intercept:armed', nonce }, window.location.origin);
+  window.postMessage({ type: CSV_INTERCEPT_ARMED_TYPE, nonce }, window.location.origin);
 
 }
 
@@ -499,7 +505,7 @@ if (typeof window !== 'undefined') {
       arm(data.nonce);
       return;
     }
-    if (data.type === 'rakuten-csv-intercept:disarm') {
+    if (data.type === CSV_INTERCEPT_DISARM_TYPE) {
       disarm();
     }
   });
