@@ -690,6 +690,37 @@ describe('externalRequestHandler', () => {
       expect(result.failures[0]?.reason).toContain('text/html')
     })
 
+    it('本文の先頭が < の横取り結果は CSV として取り込まない', async () => {
+      const { handler, runner } = createHandler()
+      vi.spyOn(runner, 'executeDownloadRequest').mockImplementation(async (message) => {
+        const kind = message.payload.selectedOptions[0]
+        const nonce = message.payload.interceptNonce
+        if (nonce) {
+          setTimeout(() => {
+            handler.resolveIntercept({
+              nonce,
+              ok: true,
+              content: '  <html>login</html>',
+              contentType: 'text/csv',
+              status: 200,
+              requestType: 'anchor',
+              method: 'GET',
+            })
+          }, 0)
+        }
+        return { success: true, message: `${kind} を取得しました` }
+      })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(port)
+      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      expect(result.csvs).toEqual([])
+      expect(result.failures).toHaveLength(1)
+      expect(result.failures[0]?.reason).toContain('anchor')
+    })
+
     it('横取り経路は準備にタイムアウト以上かかっても横取り結果を受け取る', async () => {
       const { handler, runner } = createHandler({}, { interceptTimeoutMs: 20 })
       vi.spyOn(runner, 'executeDownloadRequest').mockImplementation(async (message) => {

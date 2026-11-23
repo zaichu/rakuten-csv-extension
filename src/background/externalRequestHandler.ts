@@ -19,7 +19,7 @@ import type {
   LoginStateResponse,
 } from '../types';
 import { CSV_DOWNLOAD_CONFIGS } from '../config/csvDownloadConfigs';
-import { RakutenUtils, sleep, waitForTabComplete, sendTabMessageWithTimeout } from '../utils';
+import { RakutenUtils, sleep, waitForTabComplete, sendTabMessageWithTimeout, isHtmlResponse } from '../utils';
 import type { DownloadStepExecutor, StepTimingReporter } from './downloadStepExecutor';
 
 export interface ExternalRequestHandlerConfig {
@@ -338,7 +338,7 @@ export class ExternalRequestHandler {
     }
 
     const content = intercepted.content;
-    if (content.trimStart().startsWith('<')) {
+    if (isHtmlResponse(content, intercepted.contentType)) {
       this.cancelIntercept(tabId, nonce);
       return {
         success: false,

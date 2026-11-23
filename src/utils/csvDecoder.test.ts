@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { decodeCsvBytes } from './csvDecoder'
+import { decodeCsvBytes, isHtmlResponse } from './csvDecoder'
 
 /**
  * 文字コード判定の挙動を固定する。
@@ -24,5 +24,37 @@ describe('decodeCsvBytes', () => {
 
   it('空のバイト列は空文字になる', () => {
     expect(decodeCsvBytes(new Uint8Array())).toBe('')
+  })
+})
+
+describe('isHtmlResponse', () => {
+  it('content-type が text/html なら本文によらず HTML とみなす', () => {
+    expect(isHtmlResponse(new TextEncoder().encode('a,b\n'), 'text/html')).toBe(true)
+    expect(isHtmlResponse('a,b\n', 'text/html')).toBe(true)
+  })
+
+  it('content-type の大文字小文字や charset 付きでも HTML とみなす', () => {
+    expect(isHtmlResponse('a,b\n', 'Text/HTML; charset=utf-8')).toBe(true)
+  })
+
+  it('本文の先頭が < なら content-type によらず HTML とみなす', () => {
+    expect(isHtmlResponse(new TextEncoder().encode('<html>login</html>'), 'text/csv')).toBe(true)
+    expect(isHtmlResponse('  <html>login</html>', 'text/csv')).toBe(true)
+  })
+
+  it('BOM や空白の後の < も HTML とみなす', () => {
+    expect(isHtmlResponse(new TextEncoder().encode('\ufeff   <html>login</html>'), 'text/csv')).toBe(true)
+    expect(isHtmlResponse('\ufeff   <html>login</html>', 'text/csv')).toBe(true)
+  })
+
+  it('CSV の本文は HTML とみなさない', () => {
+    expect(isHtmlResponse(new TextEncoder().encode('銘柄コード,数量\n'), 'text/csv')).toBe(false)
+    expect(isHtmlResponse('銘柄コード,数量\n', 'text/csv')).toBe(false)
+    expect(isHtmlResponse('銘柄コード,数量\n', undefined)).toBe(false)
+  })
+
+  it('空の本文は HTML とみなさない', () => {
+    expect(isHtmlResponse(new Uint8Array(), 'text/csv')).toBe(false)
+    expect(isHtmlResponse('', 'text/csv')).toBe(false)
   })
 })
