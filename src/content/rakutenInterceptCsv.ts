@@ -1,3 +1,5 @@
+import { isHtmlResponse } from '../utils/csvDecoder';
+
 export type InterceptRequestType =
   | 'form-submit'
   | 'requestSubmit'
@@ -132,16 +134,7 @@ async function runFetch(
     status = response.status;
     contentType = response.headers.get('content-type') ?? '';
     const buffer = await response.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    let offset = 0;
-    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-      offset = 3;
-    }
-    while (offset < bytes.length && (bytes[offset] === 0x20 || bytes[offset] === 0x09 || bytes[offset] === 0x0a || bytes[offset] === 0x0d)) {
-      offset += 1;
-    }
-    const first = offset < bytes.length ? bytes[offset] : 0;
-    const html = contentType.toLowerCase().includes('text/html') || first === 0x3c;
+    const html = isHtmlResponse(new Uint8Array(buffer), contentType);
     if (!response.ok) {
       throw new Error(buildFailure(requestType, upperMethod, status, contentType));
     }
