@@ -42,6 +42,9 @@ export type StepGroup =
 /** コンテンツスクリプトとの通信が切れて応答を受け取れなかった失敗 */
 type StepExecutionResponse = DownloadResponse & { readonly communicationFailed?: boolean };
 
+/** 要素問い合わせの結果。古いページの棄却はこの値に反映済み */
+type StepElementWaitResult = { readonly found: boolean; readonly documentId?: string };
+
 /**
  * ステップごとの所要時間
  *
@@ -246,7 +249,7 @@ export class DownloadStepExecutor {
       }
 
       previousDocumentId = group.kind === 'page-transition'
-        ? result.documentId ?? outcome.queriedDocumentId
+        ? outcome.queriedDocumentId
         : undefined;
 
       this.reportStepTiming(reportStep, steps, outcome);
@@ -282,8 +285,6 @@ export class DownloadStepExecutor {
             }
           };
         }
-      const queriedDocumentId = waited.documentId;
-
       try {
         const sendStartedAt = Date.now();
         const result = await this.executeSteps(
@@ -295,7 +296,7 @@ export class DownloadStepExecutor {
             result,
             startedAt, sendStartedAt, actionCompletedAt
           );
-          return { ...completed, queriedDocumentId };
+          return { ...completed, queriedDocumentId: result.documentId ?? waited.documentId };
         }
 
         if (result.code === 'content-script-missing') {
@@ -346,13 +347,13 @@ export class DownloadStepExecutor {
     selectors: CsvDownloadConfig['selectors'],
     deadline: number,
     previousDocumentId?: string
-  ): Promise<{ readonly found: boolean; readonly documentId?: string }> {
+  ): Promise<StepElementWaitResult> {
     const instruction: CheckCsvDownloadStepInstruction = {
       action: 'check-csv-download-step',
       payload: { step, selectors }
     };
     const waitStartedAt = Date.now();
-    const inFlight = new Set<Promise<{ readonly found: boolean; readonly documentId?: string }>>();
+    const inFlight = new Set<Promise<StepElementWaitResult>>();
     let found = false;
     let foundDocumentId: string | undefined;
     const isFresh = (documentId: string | undefined): boolean => {
@@ -364,7 +365,7 @@ export class DownloadStepExecutor {
       }
       return Date.now() - waitStartedAt >= this.transitionDocumentTimeout;
     };
-    const sendQuery = (): Promise<{ readonly found: boolean; readonly documentId?: string }> => {
+    const sendQuery = (): Promise<StepElementWaitResult> => {
       const query = this.queryStepElement(tabId, instruction, deadline);
       inFlight.add(query);
       void query.then((result) => {
@@ -412,7 +413,7 @@ export class DownloadStepExecutor {
     tabId: number,
     instruction: CheckCsvDownloadStepInstruction,
     deadline: number
-  ): Promise<{ readonly found: boolean; readonly documentId?: string }> {
+  ): Promise<StepElementWaitResult> {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       return Promise.resolve({ found: false });

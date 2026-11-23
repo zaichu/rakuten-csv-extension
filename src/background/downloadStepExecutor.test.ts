@@ -138,6 +138,41 @@ describe('遷移直後の古いページの応答', () => {
     expect(executed).toEqual(['navigate-to-page', 'download-csv'])
   })
 
+  it('遷移系ステップの実行応答のIDを次の古いページ判定に使う', async () => {
+    const executor = createExecutor()
+    const startedAt = Date.now()
+    const executed: string[] = []
+    setTabsSendMessageImpl((_tabId, message, callback) => {
+      if (message.action === 'check-csv-download-step') {
+        if (message.payload?.step === 'navigate-to-page') {
+          callback?.({ success: true, documentId: 'doc-query' })
+          return
+        }
+        callback?.({ success: true, documentId: Date.now() - startedAt < 500 ? 'doc-exec' : 'doc-new' })
+        return
+      }
+      executed.push(...sentSteps(message))
+      if (sentSteps(message).includes('navigate-to-page')) {
+        callback?.({ success: true, documentId: 'doc-exec' })
+        return
+      }
+      if (sentSteps(message).includes('download-csv')) {
+        callback?.({ success: true, documentId: 'doc-new' })
+        return
+      }
+      callback?.({ success: true })
+    })
+
+    const pending = executor.executeDownloadRequest(downloadRequest())
+    await vi.advanceTimersByTimeAsync(400)
+    expect(executed).toEqual(['navigate-to-page'])
+    await vi.advanceTimersByTimeAsync(200)
+    expect((await pending).success).toBe(true)
+    expect(executed).toEqual(['navigate-to-page', 'download-csv'])
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(executed).toEqual(['navigate-to-page', 'download-csv'])
+  })
+
   it('遷移系ステップの実行応答が通信切れでも次の実行指示を送らず失敗する', async () => {
     const executor = createExecutor()
     const executed: string[] = []
