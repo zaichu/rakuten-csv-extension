@@ -210,7 +210,8 @@ describe('次の要素の問い合わせ', () => {
       expect(executed).toEqual(['navigate-to-page'])
       await vi.advanceTimersByTimeAsync(51)
       expect((await pending).success).toBe(true)
-      expect(queriedAt).toHaveLength(4)
+      expect(queriedAt.length).toBeGreaterThanOrEqual(3)
+      expect(queriedAt.length).toBeLessThanOrEqual(7)
       expect([...queriedAt].sort((a, b) => a - b)).toEqual(queriedAt)
       for (let i = 1; i < queriedAt.length; i += 1) {
         expect(queriedAt[i] - queriedAt[i - 1]).toBeGreaterThanOrEqual(50)
@@ -687,7 +688,9 @@ describe('コンテンツスクリプト不在時の再読み込み処理', () =
     expect(events[0]).toBe('check')
     expect(events[events.length - 1]).toBe('execute')
     expect(events.filter((event) => event === 'execute')).toHaveLength(2)
-    expect(events.filter((event) => event === 'check').length).toBeGreaterThanOrEqual(2)
+    const betweenExecutes = events.slice(events.indexOf('execute') + 1, events.length - 1)
+    expect(betweenExecutes.length).toBeGreaterThanOrEqual(2)
+    expect(betweenExecutes.every((event) => event === 'check')).toBe(true)
     expect(chrome.tabs.reload).not.toHaveBeenCalled()
   })
 

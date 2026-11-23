@@ -255,8 +255,14 @@ describe('rakutenContentScript ステップ実行', () => {
     it('display-data は要素不在でタイムアウトエラーを返す', async () => {
       vi.useFakeTimers()
       try {
-        const pending = singleStep('display-data', { displayButton: '#missing-display' })
-        await vi.advanceTimersByTimeAsync(16000)
+        let settled = false
+        const pending = singleStep('display-data', { displayButton: '#missing-display' }).then((res) => {
+          settled = true
+          return res
+        })
+        await vi.advanceTimersByTimeAsync(14000)
+        expect(settled).toBe(false)
+        await vi.advanceTimersByTimeAsync(2000)
         const res = await pending
         expect(res).toMatchObject({
           success: false,
