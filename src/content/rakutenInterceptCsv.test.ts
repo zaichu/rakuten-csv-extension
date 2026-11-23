@@ -530,6 +530,74 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
     delete (window as unknown as { navigation?: unknown }).navigation
   })
 
+  it('arm で張った面が disarm ですべて戻る', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(new ArrayBuffer(2), { status: 200, headers: { 'content-type': 'text/csv' } })
+    )
+    vi.stubGlobal('fetch', fetchSpy)
+
+    const realSubmit = HTMLFormElement.prototype.submit
+    const realRequestSubmit = HTMLFormElement.prototype.requestSubmit
+    const openSpy = vi.fn()
+    const openDescBefore = Object.getOwnPropertyDescriptor(window, 'open')
+    Object.defineProperty(window, 'open', { value: openSpy, writable: true, configurable: true })
+    const assignOwnBefore = Object.prototype.hasOwnProperty.call(window.location, 'assign')
+    const replaceOwnBefore = Object.prototype.hasOwnProperty.call(window.location, 'replace')
+    const hrefOwnBefore = Object.prototype.hasOwnProperty.call(window.location, 'href')
+    const nav = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }
+    ;(window as unknown as { navigation: unknown }).navigation = nav
+    const removeEventListenerSpy = vi.spyOn(document, 'removeEventListener')
+
+    try {
+      arm('nonce-restore-all')
+      expect(HTMLFormElement.prototype.submit).not.toBe(realSubmit)
+      expect(HTMLFormElement.prototype.requestSubmit).not.toBe(realRequestSubmit)
+      expect(window.open).not.toBe(openSpy)
+      expect(nav.addEventListener).toHaveBeenCalledWith('navigate', expect.any(Function))
+      const addedNavigateListener = nav.addEventListener.mock.calls[0][1]
+
+      disarm()
+
+      expect(HTMLFormElement.prototype.submit).toBe(realSubmit)
+      expect(HTMLFormElement.prototype.requestSubmit).toBe(realRequestSubmit)
+      expect(window.open).toBe(openSpy)
+      expect(nav.removeEventListener).toHaveBeenCalledWith('navigate', addedNavigateListener)
+      expect(removeEventListenerSpy).toHaveBeenCalledWith('submit', expect.any(Function), true)
+      expect(removeEventListenerSpy).toHaveBeenCalledWith('click', expect.any(Function), true)
+      expect(Object.prototype.hasOwnProperty.call(window.location, 'assign')).toBe(assignOwnBefore)
+      expect(Object.prototype.hasOwnProperty.call(window.location, 'replace')).toBe(replaceOwnBefore)
+      expect(Object.prototype.hasOwnProperty.call(window.location, 'href')).toBe(hrefOwnBefore)
+      expect(isArmed()).toBe(false)
+
+      fetchSpy.mockClear()
+      const form = document.createElement('form')
+      form.method = 'POST'
+      form.action = 'https://example.com/csv'
+      document.body.appendChild(form)
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flush()
+      await flush()
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      fetchSpy.mockClear()
+      openSpy.mockClear()
+      window.open('https://example.com/csv')
+      expect(openSpy).toHaveBeenCalledTimes(1)
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      disarm()
+      if (openDescBefore) {
+        Object.defineProperty(window, 'open', openDescBefore);
+      } else {
+        delete (window as unknown as { open?: unknown }).open;
+      }
+      delete (window as unknown as { navigation?: unknown }).navigation
+    }
+  })
+
   it('disarm 後に armed が false になる', () => {
     arm('nonce-disarm')
     expect(isArmed()).toBe(true)

@@ -170,96 +170,7 @@ async function runFetch(
   }
 }
 
-export function disarm(): void {
-  if (originals) {
-    try { HTMLFormElement.prototype.submit = originals.formSubmit; } catch { /* ignore */ }
-    try { HTMLFormElement.prototype.requestSubmit = originals.formRequestSubmit; } catch { /* ignore */ }
-
-    try {
-      if (originals.locationAssignOwn && originals.locationAssignDesc) {
-        Object.defineProperty(window.location, 'assign', originals.locationAssignDesc);
-      } else {
-        try { delete (window.location as { assign?: unknown }).assign; } catch { /* ignore */ }
-      }
-    } catch { /* ignore */ }
-
-    try {
-      if (originals.locationReplaceOwn && originals.locationReplaceDesc) {
-        Object.defineProperty(window.location, 'replace', originals.locationReplaceDesc);
-      } else {
-        try { delete (window.location as { replace?: unknown }).replace; } catch { /* ignore */ }
-      }
-    } catch { /* ignore */ }
-
-    try {
-      if (originals.locationHrefOwn && originals.locationHref) {
-        Object.defineProperty(window.location, 'href', originals.locationHref);
-      } else if (!originals.locationHrefOwn) {
-        try { delete (window.location as { href?: unknown }).href; } catch { /* ignore */ }
-      }
-    } catch { /* ignore */ }
-
-    try {
-      if (originals.windowOpenOwn && originals.windowOpenDesc) {
-        Object.defineProperty(window, 'open', originals.windowOpenDesc);
-      } else {
-        try { delete (window as { open?: unknown }).open; } catch { /* ignore */ }
-      }
-    } catch {
-      void 0;
-      try { window.open = originals.windowOpen; } catch { /* ignore */ }
-    }
-
-    try {
-      const nav = (window as { navigation?: { removeEventListener?: (type: string, cb: unknown) => void } }).navigation;
-      if (nav?.removeEventListener && navigationListener) {
-        nav.removeEventListener('navigate', navigationListener);
-      }
-    } catch { /* ignore */ }
-    navigationListener = undefined;
-
-    try {
-      if (submitListener) {
-        document.removeEventListener('submit', submitListener, true);
-      }
-    } catch { /* ignore */ }
-    try {
-      if (clickListener) {
-        document.removeEventListener('click', clickListener, true);
-      }
-    } catch { /* ignore */ }
-  }
-
-  armed = false;
-  intercepted = false;
-  currentNonce = undefined;
-  originals = undefined;
-  submitListener = undefined;
-  clickListener = undefined;
-  submitScheduled = false;
-  pendingRequestType = 'form-submit';
-}
-
-export function arm(nonce?: string): void {
-  if (armed) {
-    return;
-  }
-  originals = {
-    formSubmit: HTMLFormElement.prototype.submit,
-    formRequestSubmit: HTMLFormElement.prototype.requestSubmit,
-    locationAssign: window.location.assign.bind(window.location),
-    locationReplace: window.location.replace.bind(window.location),
-    locationHref: Object.getOwnPropertyDescriptor(window.location, 'href'),
-    locationAssignDesc: Object.getOwnPropertyDescriptor(window.location, 'assign'),
-    locationReplaceDesc: Object.getOwnPropertyDescriptor(window.location, 'replace'),
-    locationAssignOwn: Object.prototype.hasOwnProperty.call(window.location, 'assign'),
-    locationReplaceOwn: Object.prototype.hasOwnProperty.call(window.location, 'replace'),
-    locationHrefOwn: Object.prototype.hasOwnProperty.call(window.location, 'href'),
-    windowOpen: window.open.bind(window),
-    windowOpenDesc: Object.getOwnPropertyDescriptor(window, 'open'),
-    windowOpenOwn: Object.prototype.hasOwnProperty.call(window, 'open'),
-  };
-
+function patchFormMethods(): void {
   HTMLFormElement.prototype.submit = function (this: HTMLFormElement) {
     if (!armed) {
       return originals!.formSubmit.call(this);
@@ -283,7 +194,17 @@ export function arm(nonce?: string): void {
       });
     }
   };
+}
 
+function restoreFormMethods(): void {
+  if (!originals) {
+    return;
+  }
+  try { HTMLFormElement.prototype.submit = originals.formSubmit; } catch { /* ignore */ }
+  try { HTMLFormElement.prototype.requestSubmit = originals.formRequestSubmit; } catch { /* ignore */ }
+}
+
+function patchSubmitListener(): void {
   submitListener = (event: Event): void => {
     if (!armed) {
       return;
@@ -308,7 +229,17 @@ export function arm(nonce?: string): void {
     });
   };
   document.addEventListener('submit', submitListener, true);
+}
 
+function restoreSubmitListener(): void {
+  try {
+    if (submitListener) {
+      document.removeEventListener('submit', submitListener, true);
+    }
+  } catch { /* ignore */ }
+}
+
+function patchClickListener(): void {
   clickListener = (event: MouseEvent): void => {
     if (!armed) {
       return;
@@ -335,7 +266,17 @@ export function arm(nonce?: string): void {
     setTimeout(() => tryFetchAnchor(0), 0);
   };
   document.addEventListener('click', clickListener, true);
+}
 
+function restoreClickListener(): void {
+  try {
+    if (clickListener) {
+      document.removeEventListener('click', clickListener, true);
+    }
+  } catch { /* ignore */ }
+}
+
+function patchLocation(): void {
   try {
     Object.defineProperty(window.location, 'assign', {
       value: (url: string) => {
@@ -385,7 +326,38 @@ export function arm(nonce?: string): void {
   } catch {
       void 0;
   }
+}
 
+function restoreLocation(): void {
+  if (!originals) {
+    return;
+  }
+  try {
+    if (originals.locationAssignOwn && originals.locationAssignDesc) {
+      Object.defineProperty(window.location, 'assign', originals.locationAssignDesc);
+    } else {
+      try { delete (window.location as { assign?: unknown }).assign; } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+
+  try {
+    if (originals.locationReplaceOwn && originals.locationReplaceDesc) {
+      Object.defineProperty(window.location, 'replace', originals.locationReplaceDesc);
+    } else {
+      try { delete (window.location as { replace?: unknown }).replace; } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+
+  try {
+    if (originals.locationHrefOwn && originals.locationHref) {
+      Object.defineProperty(window.location, 'href', originals.locationHref);
+    } else if (!originals.locationHrefOwn) {
+      try { delete (window.location as { href?: unknown }).href; } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
+
+function patchWindowOpen(): void {
   window.open = ((url?: string | URL) => {
     if (!armed) {
       return originals!.windowOpen(url);
@@ -394,7 +366,25 @@ export function arm(nonce?: string): void {
     void runFetch('window.open', resolveUrl(href), 'GET', undefined, currentNonce);
     return null;
   }) as typeof window.open;
+}
 
+function restoreWindowOpen(): void {
+  if (!originals) {
+    return;
+  }
+  try {
+    if (originals.windowOpenOwn && originals.windowOpenDesc) {
+      Object.defineProperty(window, 'open', originals.windowOpenDesc);
+    } else {
+      try { delete (window as { open?: unknown }).open; } catch { /* ignore */ }
+    }
+  } catch {
+    void 0;
+    try { window.open = originals.windowOpen; } catch { /* ignore */ }
+  }
+}
+
+function patchNavigation(): void {
   try {
     const nav = (window as { navigation?: { addEventListener?: (type: string, cb: unknown) => void } }).navigation;
     if (nav?.addEventListener) {
@@ -426,6 +416,64 @@ export function arm(nonce?: string): void {
   } catch {
       void 0;
   }
+}
+
+function restoreNavigation(): void {
+  try {
+    const nav = (window as { navigation?: { removeEventListener?: (type: string, cb: unknown) => void } }).navigation;
+    if (nav?.removeEventListener && navigationListener) {
+      nav.removeEventListener('navigate', navigationListener);
+    }
+  } catch { /* ignore */ }
+  navigationListener = undefined;
+}
+
+export function disarm(): void {
+  if (originals) {
+    restoreFormMethods();
+    restoreLocation();
+    restoreWindowOpen();
+    restoreNavigation();
+    restoreSubmitListener();
+    restoreClickListener();
+  }
+
+  armed = false;
+  intercepted = false;
+  currentNonce = undefined;
+  originals = undefined;
+  submitListener = undefined;
+  clickListener = undefined;
+  submitScheduled = false;
+  pendingRequestType = 'form-submit';
+}
+
+export function arm(nonce?: string): void {
+  if (armed) {
+    return;
+  }
+  originals = {
+    formSubmit: HTMLFormElement.prototype.submit,
+    formRequestSubmit: HTMLFormElement.prototype.requestSubmit,
+    locationAssign: window.location.assign.bind(window.location),
+    locationReplace: window.location.replace.bind(window.location),
+    locationHref: Object.getOwnPropertyDescriptor(window.location, 'href'),
+    locationAssignDesc: Object.getOwnPropertyDescriptor(window.location, 'assign'),
+    locationReplaceDesc: Object.getOwnPropertyDescriptor(window.location, 'replace'),
+    locationAssignOwn: Object.prototype.hasOwnProperty.call(window.location, 'assign'),
+    locationReplaceOwn: Object.prototype.hasOwnProperty.call(window.location, 'replace'),
+    locationHrefOwn: Object.prototype.hasOwnProperty.call(window.location, 'href'),
+    windowOpen: window.open.bind(window),
+    windowOpenDesc: Object.getOwnPropertyDescriptor(window, 'open'),
+    windowOpenOwn: Object.prototype.hasOwnProperty.call(window, 'open'),
+  };
+
+  patchFormMethods();
+  patchSubmitListener();
+  patchClickListener();
+  patchLocation();
+  patchWindowOpen();
+  patchNavigation();
 
   armed = true;
   intercepted = false;
