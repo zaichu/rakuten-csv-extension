@@ -38,6 +38,16 @@ export interface ExternalRequestHandlerConfig {
   readonly interceptTimeoutMs?: number;
 }
 
+/**
+ * 実行中の取得（合流先とログイン待ちの状態を持つ）
+ */
+interface ActiveFetch {
+  readonly kinds: CsvDownloadType[];
+  readonly subscribers: Array<{ port: chrome.runtime.Port; kinds: CsvDownloadType[] }>;
+  loginWaitSent: boolean;
+  loginDone: boolean;
+}
+
 const DEFAULT_LOGIN_WAIT_TIMEOUT_MS = 180_000;
 /** パスキー押下後のログイン完了を早く検出するため、確認間隔を短くしている */
 const DEFAULT_LOGIN_POLL_INTERVAL_MS = 500;
@@ -123,10 +133,7 @@ export class ExternalRequestHandler {
   private readonly interceptTimeoutMs: number;
 
   /** 実行中の取得と合流した依頼先（同時に複数の取得が走るとタブの操作が混ざるため1つにまとめる） */
-  private active: {
-    readonly kinds: CsvDownloadType[];
-    readonly subscribers: Array<{ port: chrome.runtime.Port; kinds: CsvDownloadType[] }>;
-  } | null = null;
+  private active: ActiveFetch | null = null;
 
   constructor(config: ExternalRequestHandlerConfig) {
     this.downloadRunner = config.downloadRunner;
@@ -173,9 +180,11 @@ export class ExternalRequestHandler {
       return;
     }
 
-    const session = {
+    const session: ActiveFetch = {
       kinds: [...request.kinds] as CsvDownloadType[],
       subscribers: [{ port, kinds: [...request.kinds] as CsvDownloadType[] }],
+      loginWaitSent: false,
+      loginDone: false,
     };
     this.active = session;
     this.trackDisconnect(session, port);
@@ -193,21 +202,17 @@ export class ExternalRequestHandler {
           // 閉じた画面への送信は無視する
         }
       }
-      try {
-        if (createdTabId !== undefined) {
-          await chrome.tabs.remove(createdTabId).catch(() => undefined);
+      if (createdTabId !== undefined) {
+        await chrome.tabs.remove(createdTabId).catch(() => undefined);
+      }
+      const seenTabIds = new Set<number>();
+      for (const subscriber of targets) {
+        const tabId = subscriber.port.sender?.tab?.id;
+        if (tabId === undefined || seenTabIds.has(tabId)) {
+          continue;
         }
-        const seenTabIds = new Set<number>();
-        for (const subscriber of targets) {
-          const tabId = subscriber.port.sender?.tab?.id;
-          if (tabId === undefined || seenTabIds.has(tabId)) {
-            continue;
-          }
-          seenTabIds.add(tabId);
-          await this.focusTab(subscriber.port.sender?.tab as chrome.tabs.Tab).catch(() => undefined);
-        }
-      } finally {
-        // active は結果の送信前に null にしているため、ここでは何もしない
+        seenTabIds.add(tabId);
+        await this.focusTab(subscriber.port.sender?.tab as chrome.tabs.Tab).catch(() => undefined);
       }
     };
 
@@ -215,6 +220,9 @@ export class ExternalRequestHandler {
       const result = await this.fetchLatestCsvJoined(
         session,
         (progress) => {
+          if (progress.state === 'login-wait') {
+            session.loginWaitSent = true;
+          }
           this.broadcastProgress(session, progress);
         },
         (tabId) => {
@@ -236,26 +244,28 @@ export class ExternalRequestHandler {
    * 実行中の取得に新しい依頼を合流させる
    *
    * 足りない種類は同じ取得の中で続けて取るため、種類の一覧へ足す。
+   * 同じ接続からの依頼も依頼ごとに分けて受け、結果は依頼ごとに返す。
+   * ログイン待ちの途中の合流には、待ち状態をその場で送る。
    */
   private joinActiveFetch(port: chrome.runtime.Port, kinds: readonly CsvDownloadType[]): void {
     const session = this.active;
     if (!session) {
       return;
     }
-    const existing = session.subscribers.find((subscriber) => subscriber.port === port);
-    if (existing) {
-      for (const kind of kinds) {
-        if (!existing.kinds.includes(kind)) {
-          existing.kinds.push(kind);
-        }
-      }
-    } else {
-      session.subscribers.push({ port, kinds: [...kinds] });
+    if (!session.subscribers.some((subscriber) => subscriber.port === port)) {
       this.trackDisconnect(session, port);
     }
+    session.subscribers.push({ port, kinds: [...kinds] });
     for (const kind of kinds) {
       if (!session.kinds.includes(kind)) {
         session.kinds.push(kind);
+      }
+    }
+    if (session.loginWaitSent && !session.loginDone) {
+      try {
+        port.postMessage({ type: 'progress', state: 'login-wait' });
+      } catch {
+        this.removeSubscriber(session, port);
       }
     }
   }
@@ -263,38 +273,39 @@ export class ExternalRequestHandler {
   /**
    * 画面が閉じても取得を続けるため、閉じた合流先への送信だけやめる
    */
-  private trackDisconnect(
-    session: { readonly subscribers: Array<{ port: chrome.runtime.Port }> },
-    port: chrome.runtime.Port
-  ): void {
-    try {
-      port.onDisconnect?.addListener(() => {
-        const index = session.subscribers.findIndex((subscriber) => subscriber.port === port);
-        if (index >= 0) {
-          session.subscribers.splice(index, 1);
-        }
-      });
-    } catch {
-      // テストの簡易ポートなど onDisconnect がない場合は何もしない
+  private trackDisconnect(session: ActiveFetch, port: chrome.runtime.Port): void {
+    port.onDisconnect.addListener(() => {
+      this.removeSubscriber(session, port);
+    });
+  }
+
+  /**
+   * 合流先の登録をすべて外す（同じ接続の複数の依頼もまとめて外す）
+   */
+  private removeSubscriber(session: ActiveFetch, port: chrome.runtime.Port): void {
+    for (let index = session.subscribers.length - 1; index >= 0; index -= 1) {
+      if (session.subscribers[index].port === port) {
+        session.subscribers.splice(index, 1);
+      }
     }
   }
 
   /**
-   * 進み具合を合流先へ配る（頼んだ種類だけ・ログイン待ちは全員へ）
+   * 進み具合を合流先へ配る（頼んだ種類だけ・ログイン待ちは全員へ、同じ接続には1回だけ送る）
    */
-  private broadcastProgress(
-    session: { readonly subscribers: Array<{ port: chrome.runtime.Port; kinds: CsvDownloadType[] }> },
-    progress: FetchLatestCsvProgress
-  ): void {
-    for (let index = session.subscribers.length - 1; index >= 0; index -= 1) {
-      const subscriber = session.subscribers[index];
+  private broadcastProgress(session: ActiveFetch, progress: FetchLatestCsvProgress): void {
+    const targets = new Set<chrome.runtime.Port>();
+    for (const subscriber of session.subscribers) {
       if (progress.state !== 'login-wait' && progress.kind !== undefined && !subscriber.kinds.includes(progress.kind)) {
         continue;
       }
+      targets.add(subscriber.port);
+    }
+    for (const port of targets) {
       try {
-        subscriber.port.postMessage(progress);
+        port.postMessage(progress);
       } catch {
-        session.subscribers.splice(index, 1);
+        this.removeSubscriber(session, port);
       }
     }
   }
@@ -318,7 +329,7 @@ export class ExternalRequestHandler {
    * 種類ごとの取得（合流した依頼の種類が増えたら同じ取得の中で続けて取る）
    */
   private async fetchLatestCsvJoined(
-    session: { readonly kinds: CsvDownloadType[] },
+    session: { readonly kinds: CsvDownloadType[]; loginDone: boolean },
     notify: (progress: FetchLatestCsvProgress) => void,
     onTabCreated: (tabId: number) => void
   ): Promise<FetchLatestCsvResult> {
@@ -352,6 +363,7 @@ export class ExternalRequestHandler {
     }
 
     const loggedIn = await this.waitForLogin(tabId, notify);
+    session.loginDone = true;
     recordStage('login-wait');
     if (!loggedIn) {
       recordTotal();
