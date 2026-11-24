@@ -41,19 +41,25 @@ type SendMessageImpl = (
 function createPort(origin: string) {
   const posted: PostedMessage[] = []
   const listeners: PortListener[] = []
+  const disconnectListeners: Array<() => void> = []
   const port = {
     sender: { origin, url: `${origin}/`, tab: { id: 7, windowId: 8 } },
     postMessage: vi.fn((message: PostedMessage) => {
       posted.push(message)
     }),
     disconnect: vi.fn(),
+    onDisconnect: {
+      addListener: vi.fn((listener: () => void) => {
+        disconnectListeners.push(listener)
+      }),
+    },
     onMessage: {
       addListener: vi.fn((listener: PortListener) => {
         listeners.push(listener)
       }),
     },
   } as unknown as chrome.runtime.Port
-  return { port, posted, listeners }
+  return { port, posted, listeners, disconnectListeners }
 }
 
 import { createTestExecutor, resetTestDoubles, silenceConsole } from '../tests/fixtures'
@@ -436,13 +442,27 @@ describe('externalRequestHandler', () => {
       expect(result.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
     })
 
-    it('取得中は別の依頼を受け付けない', async () => {
+    it('実行中に同じ種類の依頼が来たらエラーにせず両方に進み具合と結果を返す', async () => {
       let release: (() => void) | undefined
       const executor = createDownloadExecutor()
-      const executeMock = vi.spyOn(executor, 'executeDownloadRequest').mockImplementation(async () => {
+      const executeMock = vi.spyOn(executor, 'executeDownloadRequest').mockImplementation(async (message) => {
         await new Promise<void>((resolve) => {
           release = resolve
         })
+        const nonce = (message.payload as { interceptNonce?: string }).interceptNonce
+        if (nonce) {
+          setTimeout(() => {
+            handler.resolveIntercept({
+              nonce,
+              ok: true,
+              content: CSV_CONTENT,
+              contentType: 'text/csv',
+              status: 200,
+              requestType: 'anchor',
+              method: 'GET',
+            })
+          }, 0)
+        }
         return { success: true, message: '取得完了' }
       })
       const handler = new ExternalRequestHandler({
@@ -450,19 +470,125 @@ describe('externalRequestHandler', () => {
         allowedOrigins: ALLOWED_PATTERNS,
       })
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      const second = createPort(ALLOWED_ORIGIN)
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
       await waitUntil(() => executeMock.mock.calls.length > 0)
-      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
 
-      const error = await waitForMessage<ExternalErrorResponse>(
-        posted,
-        (message) => message.type === 'error'
-      )
-      expect(error).toEqual({ type: 'error', error: '別の取得が実行中のため受け付けません' })
-
+      handler.handleConnection(second.port)
+      second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
       release?.()
+
+      const first = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      const joined = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
+      expect(posted.some((message) => message.type === 'error')).toBe(false)
+      expect(second.posted.some((message) => message.type === 'error')).toBe(false)
+      expect(first.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
+      expect(joined.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
+      expect(posted.filter(isProgress)).toEqual([
+        { type: 'progress', state: 'fetching', kind: 'assetbalance' },
+        { type: 'progress', state: 'completed', kind: 'assetbalance' },
+      ])
+      // 合流前の進み具合は届かないが、残りの進み具合と結果は届く
+      expect(second.posted.filter(isProgress)).toEqual([
+        { type: 'progress', state: 'completed', kind: 'assetbalance' },
+      ])
+    })
+
+    it('実行中に違う種類の依頼が来たら合流後に足りない種類だけ取ってそれぞれに結果を返す', async () => {
+      let releaseFirst: (() => void) | undefined
+      const executor = createDownloadExecutor()
+      vi.spyOn(executor, 'executeDownloadRequest').mockImplementation(async (message) => {
+        const kind = message.payload.selectedOptions[0]
+        if (kind === 'assetbalance') {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve
+          })
+        }
+        const nonce = (message.payload as { interceptNonce?: string }).interceptNonce
+        if (nonce) {
+          setTimeout(() => {
+            handler.resolveIntercept({
+              nonce,
+              ok: true,
+              content: CSV_CONTENT,
+              contentType: 'text/csv',
+              status: 200,
+              requestType: 'anchor',
+              method: 'GET',
+            })
+          }, 0)
+        }
+        return { success: true, message: `${kind} を取得しました` }
+      })
+      const handler = new ExternalRequestHandler({
+        downloadRunner: executor,
+        allowedOrigins: ALLOWED_PATTERNS,
+      })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      const second = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(port)
+      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitUntil(() => releaseFirst !== undefined)
+
+      handler.handleConnection(second.port)
+      second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+      releaseFirst?.()
+
+      const first = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      const joined = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
+      expect(first.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
+      expect(joined.csvs.map((csv) => csv.kind)).toEqual(['dividend'])
+      expect(posted.filter(isProgress).map((progress) => progress.kind)).toEqual(['assetbalance', 'assetbalance'])
+      expect(second.posted.filter(isProgress).map((progress) => progress.kind)).toEqual(['dividend', 'dividend'])
+    })
+
+    it('最初に頼んだ画面が閉じても取得を続けて合流先に結果を返す', async () => {
+      let release: (() => void) | undefined
+      const executor = createDownloadExecutor()
+      vi.spyOn(executor, 'executeDownloadRequest').mockImplementation(async (message) => {
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const nonce = (message.payload as { interceptNonce?: string }).interceptNonce
+        if (nonce) {
+          setTimeout(() => {
+            handler.resolveIntercept({
+              nonce,
+              ok: true,
+              content: CSV_CONTENT,
+              contentType: 'text/csv',
+              status: 200,
+              requestType: 'anchor',
+              method: 'GET',
+            })
+          }, 0)
+        }
+        return { success: true, message: '取得完了' }
+      })
+      const handler = new ExternalRequestHandler({
+        downloadRunner: executor,
+        allowedOrigins: ALLOWED_PATTERNS,
+      })
+      const { port, posted, listeners, disconnectListeners } = createPort(ALLOWED_ORIGIN)
+      const second = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(port)
+      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitUntil(() => release !== undefined)
+
+      handler.handleConnection(second.port)
+      second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+
+      disconnectListeners[0]?.()
+      posted.length = 0
+      release?.()
+
+      const joined = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
+      expect(joined.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
+      expect(posted.some(isResult)).toBe(false)
     })
   })
 

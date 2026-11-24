@@ -122,8 +122,11 @@ export class ExternalRequestHandler {
   private readonly tabLoadTimeoutMs: number;
   private readonly interceptTimeoutMs: number;
 
-  /** 取得処理の実行中フラグ（同時に複数の取得が走るとタブの操作が混ざるため） */
-  private running = false;
+  /** 実行中の取得と合流した依頼先（同時に複数の取得が走るとタブの操作が混ざるため1つにまとめる） */
+  private active: {
+    readonly kinds: CsvDownloadType[];
+    readonly subscribers: Array<{ port: chrome.runtime.Port; kinds: CsvDownloadType[] }>;
+  } | null = null;
 
   constructor(config: ExternalRequestHandlerConfig) {
     this.downloadRunner = config.downloadRunner;
@@ -153,6 +156,10 @@ export class ExternalRequestHandler {
 
   /**
    * 依頼の検証と取得の実行
+   *
+   * 実行中に新しい依頼が来たらエラーにせず、実行中の取得に合流させる。
+   * 種類が違う依頼は、合流後に足りない種類だけ同じ取得の中で続けて取る。
+   * 最初に頼んだ画面が閉じても取得は最後まで続け、残った合流先に結果を返す。
    */
   private async handleRequest(port: chrome.runtime.Port, message: unknown): Promise<void> {
     const request = parseFetchLatestCsvRequest(message);
@@ -161,41 +168,157 @@ export class ExternalRequestHandler {
       return;
     }
 
-    if (this.running) {
-      port.postMessage(errorResponse('別の取得が実行中のため受け付けません'));
+    if (this.active) {
+      this.joinActiveFetch(port, request.kinds);
       return;
     }
 
-    this.running = true;
+    const session = {
+      kinds: [...request.kinds] as CsvDownloadType[],
+      subscribers: [{ port, kinds: [...request.kinds] as CsvDownloadType[] }],
+    };
+    this.active = session;
+    this.trackDisconnect(session, port);
+
     let createdTabId: number | undefined;
-    try {
-      const result = await this.fetchLatestCsv(request.kinds, (progress) => {
-        port.postMessage(progress);
-      }, (tabId) => {
-        createdTabId = tabId;
-      });
-      port.postMessage(result);
-    } catch {
-      port.postMessage(errorResponse('CSVの取得中に予期しないエラーが発生しました'));
-    } finally {
+    const finishedSubscribers = async (
+      send: (subscriber: { port: chrome.runtime.Port; kinds: CsvDownloadType[] }) => void
+    ): Promise<void> => {
+      const targets = [...session.subscribers];
+      this.active = null;
+      for (const subscriber of targets) {
+        try {
+          send(subscriber);
+        } catch {
+          // 閉じた画面への送信は無視する
+        }
+      }
       try {
         if (createdTabId !== undefined) {
           await chrome.tabs.remove(createdTabId).catch(() => undefined);
         }
-        if (port.sender?.tab?.id !== undefined) {
-          await this.focusTab(port.sender.tab).catch(() => undefined);
+        const seenTabIds = new Set<number>();
+        for (const subscriber of targets) {
+          const tabId = subscriber.port.sender?.tab?.id;
+          if (tabId === undefined || seenTabIds.has(tabId)) {
+            continue;
+          }
+          seenTabIds.add(tabId);
+          await this.focusTab(subscriber.port.sender?.tab as chrome.tabs.Tab).catch(() => undefined);
         }
       } finally {
-        this.running = false;
+        // active は結果の送信前に null にしているため、ここでは何もしない
+      }
+    };
+
+    try {
+      const result = await this.fetchLatestCsvJoined(
+        session,
+        (progress) => {
+          this.broadcastProgress(session, progress);
+        },
+        (tabId) => {
+          createdTabId = tabId;
+        }
+      );
+      await finishedSubscribers((subscriber) => {
+        subscriber.port.postMessage(this.resultFor(subscriber.kinds, result));
+      });
+    } catch {
+      const fallback = errorResponse('CSVの取得中に予期しないエラーが発生しました');
+      await finishedSubscribers((subscriber) => {
+        subscriber.port.postMessage(fallback);
+      });
+    }
+  }
+
+  /**
+   * 実行中の取得に新しい依頼を合流させる
+   *
+   * 足りない種類は同じ取得の中で続けて取るため、種類の一覧へ足す。
+   */
+  private joinActiveFetch(port: chrome.runtime.Port, kinds: readonly CsvDownloadType[]): void {
+    const session = this.active;
+    if (!session) {
+      return;
+    }
+    const existing = session.subscribers.find((subscriber) => subscriber.port === port);
+    if (existing) {
+      for (const kind of kinds) {
+        if (!existing.kinds.includes(kind)) {
+          existing.kinds.push(kind);
+        }
+      }
+    } else {
+      session.subscribers.push({ port, kinds: [...kinds] });
+      this.trackDisconnect(session, port);
+    }
+    for (const kind of kinds) {
+      if (!session.kinds.includes(kind)) {
+        session.kinds.push(kind);
       }
     }
   }
 
   /**
-   * 種類ごとの取得
+   * 画面が閉じても取得を続けるため、閉じた合流先への送信だけやめる
    */
-  private async fetchLatestCsv(
+  private trackDisconnect(
+    session: { readonly subscribers: Array<{ port: chrome.runtime.Port }> },
+    port: chrome.runtime.Port
+  ): void {
+    try {
+      port.onDisconnect?.addListener(() => {
+        const index = session.subscribers.findIndex((subscriber) => subscriber.port === port);
+        if (index >= 0) {
+          session.subscribers.splice(index, 1);
+        }
+      });
+    } catch {
+      // テストの簡易ポートなど onDisconnect がない場合は何もしない
+    }
+  }
+
+  /**
+   * 進み具合を合流先へ配る（頼んだ種類だけ・ログイン待ちは全員へ）
+   */
+  private broadcastProgress(
+    session: { readonly subscribers: Array<{ port: chrome.runtime.Port; kinds: CsvDownloadType[] }> },
+    progress: FetchLatestCsvProgress
+  ): void {
+    for (let index = session.subscribers.length - 1; index >= 0; index -= 1) {
+      const subscriber = session.subscribers[index];
+      if (progress.state !== 'login-wait' && progress.kind !== undefined && !subscriber.kinds.includes(progress.kind)) {
+        continue;
+      }
+      try {
+        subscriber.port.postMessage(progress);
+      } catch {
+        session.subscribers.splice(index, 1);
+      }
+    }
+  }
+
+  /**
+   * 合流先ごとに頼んだ種類だけ結果を絞る（所要時間は全体の内訳としてそのまま返す）
+   */
+  private resultFor(
     kinds: readonly CsvDownloadType[],
+    result: FetchLatestCsvResult
+  ): FetchLatestCsvResult {
+    return {
+      type: 'result',
+      csvs: result.csvs.filter((csv) => kinds.includes(csv.kind)),
+      failures: result.failures.filter((failure) => kinds.includes(failure.kind)),
+      timings: result.timings,
+    };
+  }
+
+  /**
+   * 種類ごとの取得（合流した依頼の種類が増えたら同じ取得の中で続けて取る）
+   */
+  private async fetchLatestCsvJoined(
+    session: { readonly kinds: CsvDownloadType[] },
     notify: (progress: FetchLatestCsvProgress) => void,
     onTabCreated: (tabId: number) => void
   ): Promise<FetchLatestCsvResult> {
@@ -223,7 +346,7 @@ export class ExternalRequestHandler {
       return {
         type: 'result',
         csvs,
-        failures: kinds.map((kind) => ({ kind, reason: '楽天証券のタブを開けませんでした' })),
+        failures: [...session.kinds].map((kind) => ({ kind, reason: '楽天証券のタブを開けませんでした' })),
         timings,
       };
     }
@@ -236,12 +359,13 @@ export class ExternalRequestHandler {
       return {
         type: 'result',
         csvs,
-        failures: kinds.map((kind) => ({ kind, reason: 'ログインが完了しませんでした' })),
+        failures: [...session.kinds].map((kind) => ({ kind, reason: 'ログインが完了しませんでした' })),
         timings,
       };
     }
 
-    for (const kind of kinds) {
+    for (let index = 0; index < session.kinds.length; index += 1) {
+      const kind = session.kinds[index];
       notify({ type: 'progress', state: 'fetching', kind });
       const kindStart = Date.now();
 
