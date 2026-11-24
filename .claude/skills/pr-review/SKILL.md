@@ -10,7 +10,7 @@ description: |
 
 ## Overview
 実装された差分または PR を実装者以外がレビューする。
-役割と現在の担当は `docs/agent-roles.md` を正本とする。
+役割はユーザーレベルの共通規則(`~/.claude/CLAUDE.md` の「エージェント運用の共通規則」)に従う。
 
 ブランチ運用の基準は `.claude/rules/03-git.md` を参照する。
 
