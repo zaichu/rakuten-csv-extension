@@ -34,7 +34,7 @@
    cd rakuten-csv-extension
    ```
 
-2. Node.js 24.22.1（`.nvmrc`）を選択して依存関係をインストール（nvm が必要）
+2. Node.js 26.13.1（`.nvmrc`）を選択して依存関係をインストール（nvm が必要）
    ```bash
    nvm install
    nvm use
@@ -224,7 +224,7 @@ CSVファイルは楽天証券サイト自身の「CSVで保存」機能が生�
 ## 💻 開発
 
 ### 開発環境のセットアップ
-Node.js は `.nvmrc` に固定した 24.22.1 を使用します。`package.json` の `engines.node` と CI も同じ版を使用します。
+Node.js は `.nvmrc` に固定した 26.13.1 を使用します。`package.json` の `engines.node` と CI も同じ版を使用します。
 undici 8.12.2 が要求する Node.js 22.19.0 以上を満たし、Zstandard API がない旧版でのテスト起動失敗を防ぐためです。
 
 ```bash
