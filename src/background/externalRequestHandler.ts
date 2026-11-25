@@ -151,6 +151,10 @@ export class ExternalRequestHandler {
 
   /** 実行中の取得（同時に1件だけ。新しい依頼は前の取得を中止してやり直す） */
   private active: ActiveFetch | null = null;
+  /** 中止された取得の未完了のダウンロード手順。次の取得はこの終了を待ってから始める */
+  private draining: Promise<unknown> | null = null;
+  /** 依頼の通し番号。待ちのあいだに新しい依頼が来たら、古い待ちは中止する */
+  private requestSerial = 0;
 
   constructor(config: ExternalRequestHandlerConfig) {
     this.downloadRunner = config.downloadRunner;
@@ -192,8 +196,44 @@ export class ExternalRequestHandler {
     }
 
     if (this.active) {
-      await this.cancelRunningFetch();
+      this.abortActiveForNewRequest();
       // 中止したあと、新しい依頼として最初から行うため、そのまま下へ進む
+    }
+
+    const ticket = ++this.requestSerial;
+
+    // 前の手順の終了を待つ（同じタブの操作が混ざらないように）
+    const inflight = this.draining;
+    if (inflight) {
+      // 待ちのあいだの切断を見逃さないよう、先に監視を付ける
+      let disconnected = false;
+      const onDisconnect = (): void => {
+        disconnected = true;
+      };
+      port.onDisconnect.addListener(onDisconnect);
+      await inflight.then(
+        () => undefined,
+        () => undefined
+      );
+      try {
+        port.onDisconnect.removeListener?.(onDisconnect);
+      } catch {
+        // ignore
+      }
+      if (disconnected) {
+        // 待っているあいだに依頼元が閉じたので、取得を始めない
+        return;
+      }
+      if (ticket !== this.requestSerial) {
+        // 待ちのあいだにより新しい依頼が来たので、こちらは中止する
+        try {
+          port.postMessage(errorResponse(FETCH_CANCELLED_MESSAGE));
+        } catch {
+          // 閉じた画面への送信は無視する
+        }
+        return;
+      }
+      this.draining = null;
     }
 
     const session = this.createSession(port, request.kinds);
@@ -212,6 +252,13 @@ export class ExternalRequestHandler {
         },
         (tabId) => {
           session.createdTabId = tabId;
+          if (session.cancelled || this.active !== session) {
+            // 中止後に届いた作成応答：他の取得が使っていなければ閉じる（監視は登録しない）
+            if (this.active?.rakutenTabId !== tabId) {
+              void chrome.tabs.remove(tabId).catch(() => undefined);
+            }
+            return;
+          }
           // タブIDが判明した時点で監視を始める（読み込み中の閉鎖も見逃さない）
           this.watchRakutenTab(session, tabId);
         }
@@ -256,36 +303,43 @@ export class ExternalRequestHandler {
   /**
    * 実行中の取得を中止する（新しい依頼が来たとき用）
    *
-   * 残っている接続先へ中止をすぐ返し、前の実行のタブ操作が終わるのを待ってから
-   * 開いたタブを閉じ、状態を空ける。同じタブの操作が混ざらないようにするため、
-   * 新しい取得の開始はこの終了を待つ。
+   * 残っている接続先へ中止をすぐ返し、開いたタブを閉じ、状態を空ける。
+   * 前の実行のタブ操作の終了は draining に残し、新しい依頼の開始は
+   * handleRequest の待ちでそろえる（同じタブの操作が混ざらないように）。
    * 中止された側の非同期の流れは競合で抜け、後始末だけして何も送らない。
    */
-  private async cancelRunningFetch(): Promise<void> {
+  private abortActiveForNewRequest(): void {
     const previous = this.active;
     if (!previous) {
       return;
     }
     this.active = null;
-    previous.cancelled = true;
-    previous.notifyCancel();
+    this.abortSession(previous);
     this.detachSessionListeners(previous);
     try {
       previous.port.postMessage(errorResponse(FETCH_CANCELLED_MESSAGE));
     } catch {
       // 閉じた画面への送信は無視する
     }
-    // 前の実行がタブを操作し終わるのを待つ（executeDownloadRequest は必ず終わる作り）
-    const inflight = previous.inflightDownload;
-    if (inflight) {
-      await inflight.then(
-        () => undefined,
-        () => undefined
-      );
-    }
     const tabId = previous.createdTabId;
     if (tabId !== undefined) {
-      await chrome.tabs.remove(tabId).catch(() => undefined);
+      void chrome.tabs.remove(tabId).catch(() => undefined);
+    }
+  }
+
+  /**
+   * 実行中の取得を止める（3つのきっかけの共通処理）
+   *
+   * 未完了のダウンロード手順は draining に残し、次の取得はその終了を
+   * 待ってから始める。切断・タブ終了の場合もここで残すため、切断後の
+   * 再依頼も前の手順と混ざらない。
+   */
+  private abortSession(session: ActiveFetch): void {
+    session.cancelled = true;
+    session.notifyCancel();
+    const inflight = session.inflightDownload;
+    if (inflight) {
+      this.draining = inflight;
     }
   }
 
@@ -293,7 +347,7 @@ export class ExternalRequestHandler {
    * 中止された取得の後始末（中止を検知した側の流れ用）
    *
    * 新しい依頼に置き換えられた場合は何もしない
-   * （中止通知と開いたタブの始末は cancelRunningFetch が引き受ける）。
+   * （中止通知と開いたタブの始末は abortActiveForNewRequest が引き受ける）。
    * それ以外は状態を空け、開いたタブを閉じ、残っている接続先へ中止を返す。
    */
   private async finishCancelled(session: ActiveFetch, port: chrome.runtime.Port): Promise<void> {
@@ -354,8 +408,7 @@ export class ExternalRequestHandler {
    */
   private attachDisconnect(session: ActiveFetch, port: chrome.runtime.Port): void {
     const listener = (): void => {
-      session.cancelled = true;
-      session.notifyCancel();
+      this.abortSession(session);
     };
     session.disconnectListener = listener;
     port.onDisconnect.addListener(listener);
@@ -378,8 +431,7 @@ export class ExternalRequestHandler {
     session.rakutenTabId = tabId;
     const listener = (removedTabId: number): void => {
       if (removedTabId === tabId) {
-        session.cancelled = true;
-        session.notifyCancel();
+        this.abortSession(session);
       }
     };
     session.tabRemovedListener = listener;

@@ -102,7 +102,7 @@ port.postMessage({ type: 'fetchLatestCsv', kinds: ['assetbalance', 'dividend'] }
 | 拡張機能 → 画面 | `{ type: 'progress', state: 'login-wait' \| 'fetching' \| 'completed' \| 'failed', kind, reason }` |
 | 拡張機能 → 画面 | `{ type: 'result', csvs: [{ kind, content, fetchedAt }], failures: [{ kind, reason }] }` |
 | 拡張機能 → 画面 | `{ type: 'error', error }`（受け付けない依頼の場合） |
-| 拡張機能 → 画面 | `{ type: 'error', error: '取得を中止しました' }`（実行中の取得を中止した場合。依頼元の接続切断・楽天証券タブの終了・新しい依頼によるやり直しで返す） |
+| 拡張機能 → 画面 | `{ type: 'error', error: '取得を中止しました' }`（実行中の取得を中止した場合。新しい依頼によるやり直し・楽天証券タブの終了で、残っている接続先に返す。依頼元が切断済みの場合は届かない） |
 
 - 未ログインならログイン画面を開き、ログインの完了を待ちます（`state: 'login-wait'`）
 - 返るのはCSVの本文だけです。氏名・口座番号などの個人情報を含んだログやエラーは出しません

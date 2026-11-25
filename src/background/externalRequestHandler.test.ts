@@ -575,10 +575,79 @@ describe('externalRequestHandler', () => {
       handler.handleConnection(second.port)
       second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
 
-      // 前の手順が止まったままなので、新しい取得はその終了を待つ
+      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）
+      expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(1)
       release()
       const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
       expect(retried.csvs.map((csv) => csv.kind)).toEqual(['dividend'])
+    })
+
+    it('待ちのあいだにさらに新しい依頼が来たら最新の依頼だけが動く', async () => {
+      const executor = createDownloadExecutor()
+      const handler = new ExternalRequestHandler({
+        downloadRunner: executor,
+        allowedOrigins: ALLOWED_PATTERNS,
+      })
+      const { release, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      const second = createPort(ALLOWED_ORIGIN)
+      const third = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(port)
+      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitForBlock()
+
+      handler.handleConnection(second.port)
+      second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+      await waitForMessage<ExternalErrorResponse>(posted, isError)
+
+      handler.handleConnection(third.port)
+      third.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['mutualfund'] })
+
+      release()
+
+      // 置き換えられた待ちの依頼にも中止を返す
+      const cancelledSecond = await waitForMessage<ExternalErrorResponse>(second.posted, isError)
+      expect(cancelledSecond).toEqual({ type: 'error', error: '取得を中止しました' })
+      const result = await waitForMessage<FetchLatestCsvResult>(third.posted, isResult)
+      expect(result.csvs.map((csv) => csv.kind)).toEqual(['mutualfund'])
+      // 置き換えられた依頼の取得は始まらない（最初の手順と最新の手順だけ動く）
+      expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(2)
+    })
+
+    it('やり直しの待ちのあいだに依頼元を閉じたら取得を始めない', async () => {
+      const executor = createDownloadExecutor()
+      const handler = new ExternalRequestHandler({
+        downloadRunner: executor,
+        allowedOrigins: ALLOWED_PATTERNS,
+      })
+      const { release, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      const second = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(port)
+      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitForBlock()
+
+      handler.handleConnection(second.port)
+      second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+      await waitForMessage<ExternalErrorResponse>(posted, isError)
+
+      // 待ちのあいだに依頼元が閉じる
+      second.disconnectListeners[0]?.()
+      release()
+
+      // 閉じた画面の依頼で取得は始まらない
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(second.posted.some(isResult)).toBe(false)
+      expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(1)
+
+      // そのあとの依頼は動く
+      const third = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(third.port)
+      third.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+      const result = await waitForMessage<FetchLatestCsvResult>(third.posted, isResult)
+      expect(result.csvs.map((csv) => csv.kind)).toEqual(['dividend'])
     })
 
     it('楽天証券のタブを閉じたら取得を中止して「取得を中止しました」を返す', async () => {
