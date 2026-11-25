@@ -163,12 +163,28 @@ function isResult(message: PostedMessage): message is FetchLatestCsvResult {
   return message.type === 'result'
 }
 
+function isError(message: PostedMessage): message is ExternalErrorResponse {
+  return message.type === 'error'
+}
+
+/**
+ * 楽天証券のタブが閉じられたことを再現する
+ */
+function fireTabRemoved(tabId: number): void {
+  const addListener = chrome.tabs.onRemoved.addListener as unknown as {
+    mock: { calls: unknown[][] }
+  }
+  for (const call of addListener.mock.calls) {
+    ;(call[0] as (removedTabId: number) => void)(tabId)
+  }
+}
+
 function isProgress(message: PostedMessage): message is FetchLatestCsvProgress {
   return message.type === 'progress'
 }
 
 /**
- * 合流テスト用のダウンロード手順。止める種類で待機し、横取り結果は自動で返す。
+ * 中断テスト用のダウンロード手順。止める種類で待機し、横取り結果は自動で返す。
  */
 function mockJoinableDownload(
   handler: ExternalRequestHandler,
@@ -480,7 +496,7 @@ describe('externalRequestHandler', () => {
       expect(result.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
     })
 
-    it('実行中に同じ種類の依頼が来たらエラーにせず両方に進み具合と結果を返す', async () => {
+    it('実行中に同じ種類の依頼が来たら前を中止して新しく始まる', async () => {
       const executor = createDownloadExecutor()
       const handler = new ExternalRequestHandler({
         downloadRunner: executor,
@@ -496,25 +512,17 @@ describe('externalRequestHandler', () => {
 
       handler.handleConnection(second.port)
       second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+
+      const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
+      expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
       release()
 
-      const first = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
-      const joined = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
-      expect(posted.some((message) => message.type === 'error')).toBe(false)
-      expect(second.posted.some((message) => message.type === 'error')).toBe(false)
-      expect(first.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
-      expect(joined.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
-      expect(posted.filter(isProgress)).toEqual([
-        { type: 'progress', state: 'fetching', kind: 'assetbalance' },
-        { type: 'progress', state: 'completed', kind: 'assetbalance' },
-      ])
-      // 合流前の進み具合は届かないが、残りの進み具合と結果は届く
-      expect(second.posted.filter(isProgress)).toEqual([
-        { type: 'progress', state: 'completed', kind: 'assetbalance' },
-      ])
+      const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
+      expect(retried.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
+      expect(second.posted.some(isError)).toBe(false)
     })
 
-    it('実行中に違う種類の依頼が来たら合流後に足りない種類だけ取ってそれぞれに結果を返す', async () => {
+    it('実行中に違う種類の依頼が来たら前を中止して新しい種類だけ取る', async () => {
       const executor = createDownloadExecutor()
       const handler = new ExternalRequestHandler({
         downloadRunner: executor,
@@ -530,47 +538,89 @@ describe('externalRequestHandler', () => {
 
       handler.handleConnection(second.port)
       second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
-      release()
 
-      const first = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
-      const joined = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
-      expect(first.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
-      expect(joined.csvs.map((csv) => csv.kind)).toEqual(['dividend'])
-      expect(posted.filter(isProgress).map((progress) => progress.kind)).toEqual(['assetbalance', 'assetbalance'])
-      expect(second.posted.filter(isProgress).map((progress) => progress.kind)).toEqual(['dividend', 'dividend'])
+      const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
+      expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
+      // 前の取得の待ちを解放しなくても、新しい依頼は新しい取得として動く
+      const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
+      expect(retried.csvs.map((csv) => csv.kind)).toEqual(['dividend'])
+      release()
     })
 
-    it('最初に頼んだ画面が閉じても取得を続けて合流先に結果を返す', async () => {
+    it('依頼元の接続が切れたら取得を中止して次の依頼が動く', async () => {
       const executor = createDownloadExecutor()
       const handler = new ExternalRequestHandler({
         downloadRunner: executor,
         allowedOrigins: ALLOWED_PATTERNS,
       })
       const { release, waitForBlock } = mockJoinableDownload(handler, executor, ['assetbalance'])
-      const { port, posted, listeners, disconnectListeners } = createPort(ALLOWED_ORIGIN)
+      const { port, listeners, disconnectListeners } = createPort(ALLOWED_ORIGIN)
       const second = createPort(ALLOWED_ORIGIN)
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
       await waitForBlock()
 
-      handler.handleConnection(second.port)
-      second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
-
       disconnectListeners[0]?.()
-      posted.length = 0
-      release()
 
-      const joined = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
-      expect(joined.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
-      expect(posted.some(isResult)).toBe(false)
+      handler.handleConnection(second.port)
+      second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+
+      // 前の取得の待ちを解放しなくても、次の依頼は動く
+      const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
+      expect(retried.csvs.map((csv) => csv.kind)).toEqual(['dividend'])
+      release()
     })
 
-    it('ログイン待ちの途中で合流しても待ち状態と結果が届く', async () => {
-      let loggedIn = false
+    it('楽天証券のタブを閉じたら取得を中止して「取得を中止しました」を返す', async () => {
+      const executor = createDownloadExecutor()
+      const handler = new ExternalRequestHandler({
+        downloadRunner: executor,
+        allowedOrigins: ALLOWED_PATTERNS,
+      })
+      const { release, waitForBlock } = mockJoinableDownload(handler, executor, ['assetbalance'])
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(port)
+      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitForBlock()
+
+      fireTabRemoved(TARGET_TAB_ID)
+
+      const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
+      expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
+      release()
+    })
+
+    it('タブを閉じたあとの依頼が動く', async () => {
+      const executor = createDownloadExecutor()
+      const handler = new ExternalRequestHandler({
+        downloadRunner: executor,
+        allowedOrigins: ALLOWED_PATTERNS,
+      })
+      const { release, waitForBlock } = mockJoinableDownload(handler, executor, ['assetbalance'])
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(port)
+      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitForBlock()
+
+      fireTabRemoved(TARGET_TAB_ID)
+      await waitForMessage<ExternalErrorResponse>(posted, isError)
+      release()
+
+      const retry = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(retry.port)
+      retry.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(retry.posted, isResult)
+      expect(result.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
+    })
+
+    it('ログイン待ちの途中でタブを閉じると待ちを抜けて中止する', async () => {
       setTabsSendMessageImpl((_tabId, message, callback) => {
         if (message.action === 'check-login-state') {
-          callback?.({ success: true, loggedIn })
+          callback?.({ success: true, loggedIn: false })
           return
         }
         callback?.({ success: true })
@@ -584,7 +634,6 @@ describe('externalRequestHandler', () => {
       })
       mockJoinableDownload(handler, executor, [])
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
-      const second = createPort(ALLOWED_ORIGIN)
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
@@ -593,18 +642,13 @@ describe('externalRequestHandler', () => {
         (message) => isProgress(message) && message.state === 'login-wait'
       )
 
-      handler.handleConnection(second.port)
-      second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
-      expect(second.posted.filter(isProgress)).toEqual([{ type: 'progress', state: 'login-wait' }])
+      fireTabRemoved(TARGET_TAB_ID)
 
-      loggedIn = true
-      const first = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
-      const joined = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
-      expect(first.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
-      expect(joined.csvs.map((csv) => csv.kind)).toEqual(['dividend'])
+      const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
+      expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
     })
 
-    it('同じ接続から違う種類を頼んでも依頼ごとに結果を返す', async () => {
+    it('同じ接続から新しい依頼が来ると前を中止して新しく始まる', async () => {
       const executor = createDownloadExecutor()
       const handler = new ExternalRequestHandler({
         downloadRunner: executor,
@@ -618,18 +662,14 @@ describe('externalRequestHandler', () => {
       await waitForBlock()
 
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+
+      const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
+      expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
       release()
 
-      await waitUntil(() => posted.filter(isResult).length === 2)
+      await waitUntil(() => posted.filter(isResult).length === 1)
       const results = posted.filter(isResult)
-      expect(results[0].csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
-      expect(results[1].csvs.map((csv) => csv.kind)).toEqual(['dividend'])
-      expect(posted.filter(isProgress)).toEqual([
-        { type: 'progress', state: 'fetching', kind: 'assetbalance' },
-        { type: 'progress', state: 'completed', kind: 'assetbalance' },
-        { type: 'progress', state: 'fetching', kind: 'dividend' },
-        { type: 'progress', state: 'completed', kind: 'dividend' },
-      ])
+      expect(results[0].csvs.map((csv) => csv.kind)).toEqual(['dividend'])
     })
   })
 

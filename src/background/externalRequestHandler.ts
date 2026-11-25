@@ -38,15 +38,30 @@ export interface ExternalRequestHandlerConfig {
   readonly interceptTimeoutMs?: number;
 }
 
+class FetchCancelledError extends Error {
+  constructor() {
+    super('取得を中止しました');
+    this.name = 'FetchCancelledError';
+  }
+}
+
 /**
- * 実行中の取得（合流先とログイン待ちの状態を持つ）
+ * 実行中の取得（単一セッション。中止できる）
  */
 interface ActiveFetch {
-  readonly kinds: CsvDownloadType[];
-  readonly subscribers: Array<{ port: chrome.runtime.Port; kinds: CsvDownloadType[] }>;
-  loginWaitSent: boolean;
-  loginDone: boolean;
+  readonly port: chrome.runtime.Port;
+  readonly kinds: readonly CsvDownloadType[];
+  cancelled: boolean;
+  readonly notifyCancel: () => void;
+  readonly cancelledPromise: Promise<void>;
+  createdTabId?: number;
+  rakutenTabId?: number;
+  disconnectListener?: () => void;
+  tabRemovedListener?: (tabId: number) => void;
 }
+
+/** 中止を画面へ伝える文言 */
+const FETCH_CANCELLED_MESSAGE = '取得を中止しました';
 
 const DEFAULT_LOGIN_WAIT_TIMEOUT_MS = 180_000;
 /** パスキー押下後のログイン完了を早く検出するため、確認間隔を短くしている */
@@ -132,7 +147,7 @@ export class ExternalRequestHandler {
   private readonly tabLoadTimeoutMs: number;
   private readonly interceptTimeoutMs: number;
 
-  /** 実行中の取得と合流した依頼先（同時に複数の取得が走るとタブの操作が混ざるため1つにまとめる） */
+  /** 実行中の取得（同時に1件だけ。新しい依頼は前の取得を中止してやり直す） */
   private active: ActiveFetch | null = null;
 
   constructor(config: ExternalRequestHandlerConfig) {
@@ -164,9 +179,8 @@ export class ExternalRequestHandler {
   /**
    * 依頼の検証と取得の実行
    *
-   * 実行中に新しい依頼が来たらエラーにせず、実行中の取得に合流させる。
-   * 種類が違う依頼は、合流後に足りない種類だけ同じ取得の中で続けて取る。
-   * 最初に頼んだ画面が閉じても取得は最後まで続け、残った合流先に結果を返す。
+   * 実行中に新しい依頼が来たら、前の取得を中止して新しい取得として最初から行う
+   * （キャンセル → やり直し）。合流はしない。
    */
   private async handleRequest(port: chrome.runtime.Port, message: unknown): Promise<void> {
     const request = parseFetchLatestCsvRequest(message);
@@ -176,160 +190,203 @@ export class ExternalRequestHandler {
     }
 
     if (this.active) {
-      this.joinActiveFetch(port, request.kinds);
-      return;
+      this.cancelRunningFetch();
+      // 中止したあと、新しい依頼として最初から行うため、そのまま下へ進む
     }
 
-    const session: ActiveFetch = {
-      kinds: [...request.kinds] as CsvDownloadType[],
-      subscribers: [{ port, kinds: [...request.kinds] as CsvDownloadType[] }],
-      loginWaitSent: false,
-      loginDone: false,
-    };
+    const session = this.createSession(port, request.kinds);
     this.active = session;
-    this.trackDisconnect(session, port);
-
-    let createdTabId: number | undefined;
-    const finishedSubscribers = async (
-      send: (subscriber: { port: chrome.runtime.Port; kinds: CsvDownloadType[] }) => void
-    ): Promise<void> => {
-      const targets = [...session.subscribers];
-      this.active = null;
-      for (const subscriber of targets) {
-        try {
-          send(subscriber);
-        } catch {
-          // 閉じた画面への送信は無視する
-        }
-      }
-      if (createdTabId !== undefined) {
-        await chrome.tabs.remove(createdTabId).catch(() => undefined);
-      }
-      const seenTabIds = new Set<number>();
-      for (const subscriber of targets) {
-        const tabId = subscriber.port.sender?.tab?.id;
-        if (tabId === undefined || seenTabIds.has(tabId)) {
-          continue;
-        }
-        seenTabIds.add(tabId);
-        await this.focusTab(subscriber.port.sender?.tab as chrome.tabs.Tab).catch(() => undefined);
-      }
-    };
+    this.attachDisconnect(session, port);
 
     try {
       const result = await this.fetchLatestCsvJoined(
         session,
         (progress) => {
-          if (progress.state === 'login-wait') {
-            session.loginWaitSent = true;
+          try {
+            port.postMessage(progress);
+          } catch {
+            // 閉じた画面への送信は無視する（切断検知が中止する）
           }
-          this.broadcastProgress(session, progress);
         },
         (tabId) => {
-          createdTabId = tabId;
+          session.createdTabId = tabId;
         }
       );
-      await finishedSubscribers((subscriber) => {
-        subscriber.port.postMessage(this.resultFor(subscriber.kinds, result));
-      });
-    } catch {
+      if (this.active !== session) {
+        return;
+      }
+      this.active = null;
+      this.detachSessionListeners(session);
+      try {
+        port.postMessage(result);
+      } catch {
+        // 閉じた画面への送信は無視する
+      }
+      if (session.createdTabId !== undefined) {
+        await chrome.tabs.remove(session.createdTabId).catch(() => undefined);
+      }
+      await this.focusTab(port.sender?.tab as chrome.tabs.Tab).catch(() => undefined);
+    } catch (error) {
+      if (error instanceof FetchCancelledError) {
+        await this.finishCancelled(session, port);
+        return;
+      }
+      if (this.active !== session) {
+        return;
+      }
+      this.active = null;
+      this.detachSessionListeners(session);
       const fallback = errorResponse('CSVの取得中に予期しないエラーが発生しました');
-      await finishedSubscribers((subscriber) => {
-        subscriber.port.postMessage(fallback);
-      });
+      try {
+        port.postMessage(fallback);
+      } catch {
+        // 閉じた画面への送信は無視する
+      }
+      if (session.createdTabId !== undefined) {
+        await chrome.tabs.remove(session.createdTabId).catch(() => undefined);
+      }
+      await this.focusTab(port.sender?.tab as chrome.tabs.Tab).catch(() => undefined);
     }
   }
 
   /**
-   * 実行中の取得に新しい依頼を合流させる
+   * 実行中の取得を中止する（新しい依頼が来たとき用）
    *
-   * 足りない種類は同じ取得の中で続けて取るため、種類の一覧へ足す。
-   * 同じ接続からの依頼も依頼ごとに分けて受け、結果は依頼ごとに返す。
-   * ログイン待ちの途中の合流には、待ち状態をその場で送る。
+   * 開いたタブを閉じ、状態を空け、残っている接続先へ中止を返す。
+   * 中止された側の非同期の流れは競合で抜け、後始末だけして何も送らない。
    */
-  private joinActiveFetch(port: chrome.runtime.Port, kinds: readonly CsvDownloadType[]): void {
-    const session = this.active;
-    if (!session) {
+  private cancelRunningFetch(): void {
+    const previous = this.active;
+    if (!previous) {
       return;
     }
-    if (!session.subscribers.some((subscriber) => subscriber.port === port)) {
-      this.trackDisconnect(session, port);
+    this.active = null;
+    previous.cancelled = true;
+    previous.notifyCancel();
+    this.detachSessionListeners(previous);
+    try {
+      previous.port.postMessage(errorResponse(FETCH_CANCELLED_MESSAGE));
+    } catch {
+      // 閉じた画面への送信は無視する
     }
-    session.subscribers.push({ port, kinds: [...kinds] });
-    for (const kind of kinds) {
-      if (!session.kinds.includes(kind)) {
-        session.kinds.push(kind);
-      }
-    }
-    if (session.loginWaitSent && !session.loginDone) {
-      try {
-        port.postMessage({ type: 'progress', state: 'login-wait' });
-      } catch {
-        this.removeSubscriber(session, port);
-      }
+    const tabId = previous.createdTabId;
+    if (tabId !== undefined) {
+      void chrome.tabs.remove(tabId).catch(() => undefined);
     }
   }
 
   /**
-   * 画面が閉じても取得を続けるため、閉じた合流先への送信だけやめる
+   * 中止された取得の後始末（中止を検知した側の流れ用）
+   *
+   * 新しい依頼に置き換えられた場合は何もしない（新しい側が引き継ぐ）。
+   * それ以外は状態を空け、開いたタブを閉じ、残っている接続先へ中止を返す。
    */
-  private trackDisconnect(session: ActiveFetch, port: chrome.runtime.Port): void {
-    port.onDisconnect.addListener(() => {
-      this.removeSubscriber(session, port);
+  private async finishCancelled(session: ActiveFetch, port: chrome.runtime.Port): Promise<void> {
+    if (this.active !== session) {
+      if (session.createdTabId !== undefined) {
+        await chrome.tabs.remove(session.createdTabId).catch(() => undefined);
+      }
+      return;
+    }
+    this.active = null;
+    this.detachSessionListeners(session);
+    try {
+      port.postMessage(errorResponse(FETCH_CANCELLED_MESSAGE));
+    } catch {
+      // 閉じた画面への送信は無視する
+    }
+    if (session.createdTabId !== undefined) {
+      await chrome.tabs.remove(session.createdTabId).catch(() => undefined);
+    }
+    await this.focusTab(port.sender?.tab as chrome.tabs.Tab).catch(() => undefined);
+  }
+
+  private createSession(port: chrome.runtime.Port, kinds: readonly CsvDownloadType[]): ActiveFetch {
+    let notifyCancel!: () => void;
+    const cancelledPromise = new Promise<void>((resolve) => {
+      notifyCancel = resolve;
     });
-  }
-
-  /**
-   * 合流先の登録をすべて外す（同じ接続の複数の依頼もまとめて外す）
-   */
-  private removeSubscriber(session: ActiveFetch, port: chrome.runtime.Port): void {
-    for (let index = session.subscribers.length - 1; index >= 0; index -= 1) {
-      if (session.subscribers[index].port === port) {
-        session.subscribers.splice(index, 1);
-      }
-    }
-  }
-
-  /**
-   * 進み具合を合流先へ配る（頼んだ種類だけ・ログイン待ちは全員へ、同じ接続には1回だけ送る）
-   */
-  private broadcastProgress(session: ActiveFetch, progress: FetchLatestCsvProgress): void {
-    const targets = new Set<chrome.runtime.Port>();
-    for (const subscriber of session.subscribers) {
-      if (progress.state !== 'login-wait' && progress.kind !== undefined && !subscriber.kinds.includes(progress.kind)) {
-        continue;
-      }
-      targets.add(subscriber.port);
-    }
-    for (const port of targets) {
-      try {
-        port.postMessage(progress);
-      } catch {
-        this.removeSubscriber(session, port);
-      }
-    }
-  }
-
-  /**
-   * 合流先ごとに頼んだ種類だけ結果を絞る（所要時間は全体の内訳としてそのまま返す）
-   */
-  private resultFor(
-    kinds: readonly CsvDownloadType[],
-    result: FetchLatestCsvResult
-  ): FetchLatestCsvResult {
     return {
-      type: 'result',
-      csvs: result.csvs.filter((csv) => kinds.includes(csv.kind)),
-      failures: result.failures.filter((failure) => kinds.includes(failure.kind)),
-      timings: result.timings,
+      port,
+      kinds: [...kinds],
+      cancelled: false,
+      notifyCancel,
+      cancelledPromise,
     };
   }
 
+  private throwIfCancelled(session: ActiveFetch): void {
+    if (session.cancelled) {
+      throw new FetchCancelledError();
+    }
+  }
+
   /**
-   * 種類ごとの取得（合流した依頼の種類が増えたら同じ取得の中で続けて取る）
+   * 待ちを中止できる形で競わせる（ログイン待ち・タブの読み込み・横取りの待ちをすぐ抜ける）
+   */
+  private raceWithCancel<T>(session: ActiveFetch, task: Promise<T>): Promise<T> {
+    if (session.cancelled) {
+      return Promise.reject(new FetchCancelledError());
+    }
+    return Promise.race([
+      task,
+      session.cancelledPromise.then((): T => {
+        throw new FetchCancelledError();
+      }),
+    ]);
+  }
+
+  /**
+   * 依頼した画面が閉じたり読み直したりしたら取得を中止する
+   */
+  private attachDisconnect(session: ActiveFetch, port: chrome.runtime.Port): void {
+    const listener = (): void => {
+      session.cancelled = true;
+      session.notifyCancel();
+    };
+    session.disconnectListener = listener;
+    port.onDisconnect.addListener(listener);
+  }
+
+  /**
+   * 楽天証券のタブが閉じられたら取得を中止する
+   */
+  private watchRakutenTab(session: ActiveFetch, tabId: number): void {
+    session.rakutenTabId = tabId;
+    const listener = (removedTabId: number): void => {
+      if (removedTabId === tabId) {
+        session.cancelled = true;
+        session.notifyCancel();
+      }
+    };
+    session.tabRemovedListener = listener;
+    chrome.tabs.onRemoved.addListener(listener);
+  }
+
+  private detachSessionListeners(session: ActiveFetch): void {
+    if (session.disconnectListener) {
+      try {
+        session.port.onDisconnect.removeListener?.(session.disconnectListener);
+      } catch {
+        // ignore
+      }
+      session.disconnectListener = undefined;
+    }
+    if (session.tabRemovedListener) {
+      try {
+        chrome.tabs.onRemoved.removeListener(session.tabRemovedListener);
+      } catch {
+        // ignore
+      }
+      session.tabRemovedListener = undefined;
+    }
+  }
+
+  /**
+   * 種類ごとの取得（中止されたら待ちをすぐ抜けて FetchCancelledError を投げる）
    */
   private async fetchLatestCsvJoined(
-    session: { readonly kinds: CsvDownloadType[]; loginDone: boolean },
+    session: ActiveFetch,
     notify: (progress: FetchLatestCsvProgress) => void,
     onTabCreated: (tabId: number) => void
   ): Promise<FetchLatestCsvResult> {
@@ -349,7 +406,7 @@ export class ExternalRequestHandler {
       timings.push({ stage: 'total', durationMs: Date.now() - totalStart });
     };
 
-    const tabId = await this.ensureRakutenTab(onTabCreated);
+    const tabId = await this.raceWithCancel(session, this.ensureRakutenTab(onTabCreated));
     recordStage('tab-preparation');
     if (tabId === undefined) {
       recordTotal();
@@ -362,8 +419,10 @@ export class ExternalRequestHandler {
       };
     }
 
-    const loggedIn = await this.waitForLogin(tabId, notify);
-    session.loginDone = true;
+    this.watchRakutenTab(session, tabId);
+    this.throwIfCancelled(session);
+
+    const loggedIn = await this.waitForLogin(tabId, notify, session);
     recordStage('login-wait');
     if (!loggedIn) {
       recordTotal();
@@ -377,11 +436,12 @@ export class ExternalRequestHandler {
     }
 
     for (let index = 0; index < session.kinds.length; index += 1) {
+      this.throwIfCancelled(session);
       const kind = session.kinds[index];
       notify({ type: 'progress', state: 'fetching', kind });
       const kindStart = Date.now();
 
-      const outcome = await this.fetchKind(tabId, kind);
+      const outcome = await this.fetchKind(tabId, kind, session);
       timings.push({ stage: `fetch-${kind}`, durationMs: Date.now() - kindStart });
       timings.push(...outcome.stepTimings);
 
@@ -404,7 +464,8 @@ export class ExternalRequestHandler {
    */
   private async fetchKind(
     tabId: number,
-    kind: CsvDownloadType
+    kind: CsvDownloadType,
+    session: ActiveFetch
   ): Promise<
     | { success: true; csv: FetchedCsv; stepTimings: FetchLatestCsvTiming[] }
     | { success: false; reason: string; code?: string; stepTimings: FetchLatestCsvTiming[] }
@@ -416,14 +477,15 @@ export class ExternalRequestHandler {
       stepTimings.push({ stage: `fetch-${kind}:${stage}`, durationMs });
     };
 
-    return this.fetchKindIntercept(tabId, kind, stepTimings, reportStep);
+    return this.fetchKindIntercept(tabId, kind, stepTimings, reportStep, session);
   }
 
   private async fetchKindIntercept(
     tabId: number,
     kind: CsvDownloadType,
     stepTimings: FetchLatestCsvTiming[],
-    reportStep: StepTimingReporter
+    reportStep: StepTimingReporter,
+    session: ActiveFetch
   ): Promise<
     | { success: true; csv: FetchedCsv; stepTimings: FetchLatestCsvTiming[] }
     | { success: false; reason: string; code?: string; stepTimings: FetchLatestCsvTiming[] }
@@ -433,19 +495,25 @@ export class ExternalRequestHandler {
 
     let stepResult: DownloadResponse;
     try {
-      stepResult = await this.downloadRunner.executeDownloadRequest(
-        {
-          action: 'download-csv-request',
-          payload: {
-            selectedOptions: [kind],
-            tabId,
-            interceptNonce: nonce,
+      stepResult = await this.raceWithCancel(
+        session,
+        this.downloadRunner.executeDownloadRequest(
+          {
+            action: 'download-csv-request',
+            payload: {
+              selectedOptions: [kind],
+              tabId,
+              interceptNonce: nonce,
+            },
           },
-        },
-        reportStep
+          reportStep
+        )
       );
-    } catch {
+    } catch (error) {
       this.cancelIntercept(tabId, nonce);
+      if (error instanceof FetchCancelledError) {
+        throw error;
+      }
       return {
         success: false,
         reason: '横取りなし / method=不明 / status=なし / contentType=不明',
@@ -464,7 +532,13 @@ export class ExternalRequestHandler {
 
     this.startInterceptTimeout(nonce, this.interceptTimeoutMs);
 
-    const intercepted = await resultPromise;
+    let intercepted: DownloadResponse;
+    try {
+      intercepted = await this.raceWithCancel(session, resultPromise);
+    } catch (error) {
+      this.cancelIntercept(tabId, nonce);
+      throw error;
+    }
     if (!intercepted || !intercepted.success || !intercepted.content) {
       this.cancelIntercept(tabId, nonce);
       const reason =
@@ -582,14 +656,16 @@ export class ExternalRequestHandler {
    */
   private async waitForLogin(
     tabId: number,
-    notify: (progress: FetchLatestCsvProgress) => void
+    notify: (progress: FetchLatestCsvProgress) => void,
+    session: ActiveFetch
   ): Promise<boolean> {
     const deadline = Date.now() + this.loginWaitTimeoutMs;
     let loginPageOpened = false;
     let notified = false;
 
     while (Date.now() < deadline) {
-      const loggedIn = await this.getLoginState(tabId);
+      this.throwIfCancelled(session);
+      const loggedIn = await this.raceWithCancel(session, this.getLoginState(tabId));
       if (loggedIn === true) {
         return true;
       }
@@ -600,11 +676,11 @@ export class ExternalRequestHandler {
       }
 
       if (!loginPageOpened) {
-        await openTab(RakutenUtils.BASE_URL, tabId);
+        await this.raceWithCancel(session, openTab(RakutenUtils.BASE_URL, tabId));
         loginPageOpened = true;
       }
 
-      await sleep(this.loginPollIntervalMs);
+      await this.raceWithCancel(session, sleep(this.loginPollIntervalMs));
     }
     return false;
   }
