@@ -253,8 +253,11 @@ export class ExternalRequestHandler {
         (tabId) => {
           session.createdTabId = tabId;
           if (session.cancelled || this.active !== session) {
-            // 中止後に届いた作成応答：他の取得が使っていなければ閉じる（監視は登録しない）
-            if (this.active?.rakutenTabId !== tabId) {
+            // 中止後に届いた作成応答は監視を登録しない。他の取得が選び終わって
+            // 別のタブを使っている場合だけ閉じる（選び途中の取得がこのタブを
+            // 使うかもしれないあいだは閉じない）。
+            const current = this.active;
+            if (current == null || (current.rakutenTabId !== undefined && current.rakutenTabId !== tabId)) {
               void chrome.tabs.remove(tabId).catch(() => undefined);
             }
             return;

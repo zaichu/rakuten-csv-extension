@@ -515,7 +515,9 @@ describe('externalRequestHandler', () => {
 
       const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
       expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
-      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）
+      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）。
+      // 少し待っても始まらないことを確かめる（待ちがなければモックは即実行されるため）。
+      await new Promise((resolve) => setTimeout(resolve, 50))
       expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(1)
       release()
 
@@ -543,7 +545,9 @@ describe('externalRequestHandler', () => {
 
       const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
       expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
-      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）
+      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）。
+      // 少し待っても始まらないことを確かめる（待ちがなければモックは即実行されるため）。
+      await new Promise((resolve) => setTimeout(resolve, 50))
       expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(1)
       release()
 
@@ -575,7 +579,9 @@ describe('externalRequestHandler', () => {
       handler.handleConnection(second.port)
       second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
 
-      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）
+      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）。
+      // 少し待っても始まらないことを確かめる（待ちがなければモックは即実行されるため）。
+      await new Promise((resolve) => setTimeout(resolve, 50))
       expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(1)
       release()
       const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
