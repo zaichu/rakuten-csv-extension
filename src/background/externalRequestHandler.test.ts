@@ -186,7 +186,7 @@ function isProgress(message: PostedMessage): message is FetchLatestCsvProgress {
 /**
  * 中断テスト用のダウンロード手順。止める種類で待機し、横取り結果は自動で返す。
  */
-function mockJoinableDownload(
+function mockBlockingDownload(
   handler: ExternalRequestHandler,
   executor: DownloadStepExecutor,
   blockedKinds: readonly CsvDownloadType[]
@@ -496,13 +496,13 @@ describe('externalRequestHandler', () => {
       expect(result.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
     })
 
-    it('実行中に同じ種類の依頼が来たら前を中止して新しく始まる', async () => {
+    it('実行中に同じ種類の依頼が来たら前を中止して前の手順の終了を待ってから始まる', async () => {
       const executor = createDownloadExecutor()
       const handler = new ExternalRequestHandler({
         downloadRunner: executor,
         allowedOrigins: ALLOWED_PATTERNS,
       })
-      const { release, waitForBlock } = mockJoinableDownload(handler, executor, ['assetbalance'])
+      const { release, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
       const second = createPort(ALLOWED_ORIGIN)
 
@@ -515,6 +515,8 @@ describe('externalRequestHandler', () => {
 
       const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
       expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
+      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）
+      expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(1)
       release()
 
       const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
@@ -522,13 +524,13 @@ describe('externalRequestHandler', () => {
       expect(second.posted.some(isError)).toBe(false)
     })
 
-    it('実行中に違う種類の依頼が来たら前を中止して新しい種類だけ取る', async () => {
+    it('実行中に違う種類の依頼が来たら前を中止して前の手順の終了を待ってから新しい種類だけ取る', async () => {
       const executor = createDownloadExecutor()
       const handler = new ExternalRequestHandler({
         downloadRunner: executor,
         allowedOrigins: ALLOWED_PATTERNS,
       })
-      const { release, waitForBlock } = mockJoinableDownload(handler, executor, ['assetbalance'])
+      const { release, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
       const second = createPort(ALLOWED_ORIGIN)
 
@@ -541,19 +543,21 @@ describe('externalRequestHandler', () => {
 
       const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
       expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
-      // 前の取得の待ちを解放しなくても、新しい依頼は新しい取得として動く
+      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）
+      expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(1)
+      release()
+
       const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
       expect(retried.csvs.map((csv) => csv.kind)).toEqual(['dividend'])
-      release()
     })
 
-    it('依頼元の接続が切れたら取得を中止して次の依頼が動く', async () => {
+    it('依頼元の接続が切れたら取得を中止する', async () => {
       const executor = createDownloadExecutor()
       const handler = new ExternalRequestHandler({
         downloadRunner: executor,
         allowedOrigins: ALLOWED_PATTERNS,
       })
-      const { release, waitForBlock } = mockJoinableDownload(handler, executor, ['assetbalance'])
+      const { release, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
       const { port, listeners, disconnectListeners } = createPort(ALLOWED_ORIGIN)
       const second = createPort(ALLOWED_ORIGIN)
 
@@ -563,13 +567,18 @@ describe('externalRequestHandler', () => {
 
       disconnectListeners[0]?.()
 
+      // 新しい依頼が来なくても、切断だけで実行中の状態は空になる
+      await waitUntil(
+        () => (handler as unknown as { active: unknown }).active === null
+      )
+
       handler.handleConnection(second.port)
       second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
 
-      // 前の取得の待ちを解放しなくても、次の依頼は動く
+      // 前の手順が止まったままなので、新しい取得はその終了を待つ
+      release()
       const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
       expect(retried.csvs.map((csv) => csv.kind)).toEqual(['dividend'])
-      release()
     })
 
     it('楽天証券のタブを閉じたら取得を中止して「取得を中止しました」を返す', async () => {
@@ -578,7 +587,7 @@ describe('externalRequestHandler', () => {
         downloadRunner: executor,
         allowedOrigins: ALLOWED_PATTERNS,
       })
-      const { release, waitForBlock } = mockJoinableDownload(handler, executor, ['assetbalance'])
+      const { release, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
       handler.handleConnection(port)
@@ -598,7 +607,7 @@ describe('externalRequestHandler', () => {
         downloadRunner: executor,
         allowedOrigins: ALLOWED_PATTERNS,
       })
-      const { release, waitForBlock } = mockJoinableDownload(handler, executor, ['assetbalance'])
+      const { release, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
       handler.handleConnection(port)
@@ -617,6 +626,31 @@ describe('externalRequestHandler', () => {
       expect(result.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
     })
 
+    it('新しく開いたタブを読み込み中に閉じたら待ちを抜けて中止する', async () => {
+      const NEW_TAB_ID = 99
+      vi.mocked(chrome.tabs.query).mockResolvedValue([])
+      vi.mocked(chrome.tabs.create).mockImplementation((_properties, callback) => {
+        callback?.({ id: NEW_TAB_ID, windowId: 3 } as chrome.tabs.Tab)
+        return undefined as never
+      })
+      const executor = createDownloadExecutor()
+      const handler = new ExternalRequestHandler({
+        downloadRunner: executor,
+        allowedOrigins: ALLOWED_PATTERNS,
+        tabLoadTimeoutMs: 2000,
+      })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(port)
+      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitUntil(() => vi.mocked(chrome.tabs.create).mock.calls.length > 0)
+
+      fireTabRemoved(NEW_TAB_ID)
+
+      const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
+      expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
+    })
+
     it('ログイン待ちの途中でタブを閉じると待ちを抜けて中止する', async () => {
       setTabsSendMessageImpl((_tabId, message, callback) => {
         if (message.action === 'check-login-state') {
@@ -632,7 +666,7 @@ describe('externalRequestHandler', () => {
         loginPollIntervalMs: 5,
         loginWaitTimeoutMs: 2000,
       })
-      mockJoinableDownload(handler, executor, [])
+      mockBlockingDownload(handler, executor, [])
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
       handler.handleConnection(port)
@@ -654,7 +688,7 @@ describe('externalRequestHandler', () => {
         downloadRunner: executor,
         allowedOrigins: ALLOWED_PATTERNS,
       })
-      const { release, waitForBlock } = mockJoinableDownload(handler, executor, ['assetbalance'])
+      const { release, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
       handler.handleConnection(port)

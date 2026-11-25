@@ -38,9 +38,12 @@ export interface ExternalRequestHandlerConfig {
   readonly interceptTimeoutMs?: number;
 }
 
+/** 中止を画面へ伝える文言 */
+const FETCH_CANCELLED_MESSAGE = '取得を中止しました';
+
 class FetchCancelledError extends Error {
   constructor() {
-    super('取得を中止しました');
+    super(FETCH_CANCELLED_MESSAGE);
     this.name = 'FetchCancelledError';
   }
 }
@@ -58,10 +61,9 @@ interface ActiveFetch {
   rakutenTabId?: number;
   disconnectListener?: () => void;
   tabRemovedListener?: (tabId: number) => void;
+  /** 実行中のダウンロード手順。新しい依頼はこの終了を待ってから始める（同じタブの操作が混ざらないように） */
+  inflightDownload: Promise<unknown> | null;
 }
-
-/** 中止を画面へ伝える文言 */
-const FETCH_CANCELLED_MESSAGE = '取得を中止しました';
 
 const DEFAULT_LOGIN_WAIT_TIMEOUT_MS = 180_000;
 /** パスキー押下後のログイン完了を早く検出するため、確認間隔を短くしている */
@@ -190,7 +192,7 @@ export class ExternalRequestHandler {
     }
 
     if (this.active) {
-      this.cancelRunningFetch();
+      await this.cancelRunningFetch();
       // 中止したあと、新しい依頼として最初から行うため、そのまま下へ進む
     }
 
@@ -199,7 +201,7 @@ export class ExternalRequestHandler {
     this.attachDisconnect(session, port);
 
     try {
-      const result = await this.fetchLatestCsvJoined(
+      const result = await this.fetchLatestCsv(
         session,
         (progress) => {
           try {
@@ -210,6 +212,8 @@ export class ExternalRequestHandler {
         },
         (tabId) => {
           session.createdTabId = tabId;
+          // タブIDが判明した時点で監視を始める（読み込み中の閉鎖も見逃さない）
+          this.watchRakutenTab(session, tabId);
         }
       );
       if (this.active !== session) {
@@ -252,10 +256,12 @@ export class ExternalRequestHandler {
   /**
    * 実行中の取得を中止する（新しい依頼が来たとき用）
    *
-   * 開いたタブを閉じ、状態を空け、残っている接続先へ中止を返す。
+   * 残っている接続先へ中止をすぐ返し、前の実行のタブ操作が終わるのを待ってから
+   * 開いたタブを閉じ、状態を空ける。同じタブの操作が混ざらないようにするため、
+   * 新しい取得の開始はこの終了を待つ。
    * 中止された側の非同期の流れは競合で抜け、後始末だけして何も送らない。
    */
-  private cancelRunningFetch(): void {
+  private async cancelRunningFetch(): Promise<void> {
     const previous = this.active;
     if (!previous) {
       return;
@@ -269,23 +275,29 @@ export class ExternalRequestHandler {
     } catch {
       // 閉じた画面への送信は無視する
     }
+    // 前の実行がタブを操作し終わるのを待つ（executeDownloadRequest は必ず終わる作り）
+    const inflight = previous.inflightDownload;
+    if (inflight) {
+      await inflight.then(
+        () => undefined,
+        () => undefined
+      );
+    }
     const tabId = previous.createdTabId;
     if (tabId !== undefined) {
-      void chrome.tabs.remove(tabId).catch(() => undefined);
+      await chrome.tabs.remove(tabId).catch(() => undefined);
     }
   }
 
   /**
    * 中止された取得の後始末（中止を検知した側の流れ用）
    *
-   * 新しい依頼に置き換えられた場合は何もしない（新しい側が引き継ぐ）。
+   * 新しい依頼に置き換えられた場合は何もしない
+   * （中止通知と開いたタブの始末は cancelRunningFetch が引き受ける）。
    * それ以外は状態を空け、開いたタブを閉じ、残っている接続先へ中止を返す。
    */
   private async finishCancelled(session: ActiveFetch, port: chrome.runtime.Port): Promise<void> {
     if (this.active !== session) {
-      if (session.createdTabId !== undefined) {
-        await chrome.tabs.remove(session.createdTabId).catch(() => undefined);
-      }
       return;
     }
     this.active = null;
@@ -312,6 +324,7 @@ export class ExternalRequestHandler {
       cancelled: false,
       notifyCancel,
       cancelledPromise,
+      inflightDownload: null,
     };
   }
 
@@ -350,7 +363,17 @@ export class ExternalRequestHandler {
 
   /**
    * 楽天証券のタブが閉じられたら取得を中止する
+   *
+   * 新しく開いたタブはIDが判明した時点で登録済みのため、
+   * ここでは既存タブを使い回す場合だけ登録する。
    */
+  private watchExistingTab(session: ActiveFetch, tabId: number): void {
+    if (session.tabRemovedListener !== undefined) {
+      return;
+    }
+    this.watchRakutenTab(session, tabId);
+  }
+
   private watchRakutenTab(session: ActiveFetch, tabId: number): void {
     session.rakutenTabId = tabId;
     const listener = (removedTabId: number): void => {
@@ -385,7 +408,7 @@ export class ExternalRequestHandler {
   /**
    * 種類ごとの取得（中止されたら待ちをすぐ抜けて FetchCancelledError を投げる）
    */
-  private async fetchLatestCsvJoined(
+  private async fetchLatestCsv(
     session: ActiveFetch,
     notify: (progress: FetchLatestCsvProgress) => void,
     onTabCreated: (tabId: number) => void
@@ -419,7 +442,7 @@ export class ExternalRequestHandler {
       };
     }
 
-    this.watchRakutenTab(session, tabId);
+    this.watchExistingTab(session, tabId);
     this.throwIfCancelled(session);
 
     const loggedIn = await this.waitForLogin(tabId, notify, session);
@@ -494,21 +517,21 @@ export class ExternalRequestHandler {
     const resultPromise = this.waitForInterceptResult(nonce);
 
     let stepResult: DownloadResponse;
+    // 新しい依頼はこの手順の終了を待ってから始めるため、実行中の手順を覚えておく
+    const pending = this.downloadRunner.executeDownloadRequest(
+      {
+        action: 'download-csv-request',
+        payload: {
+          selectedOptions: [kind],
+          tabId,
+          interceptNonce: nonce,
+        },
+      },
+      reportStep
+    );
+    session.inflightDownload = pending;
     try {
-      stepResult = await this.raceWithCancel(
-        session,
-        this.downloadRunner.executeDownloadRequest(
-          {
-            action: 'download-csv-request',
-            payload: {
-              selectedOptions: [kind],
-              tabId,
-              interceptNonce: nonce,
-            },
-          },
-          reportStep
-        )
-      );
+      stepResult = await this.raceWithCancel(session, pending);
     } catch (error) {
       this.cancelIntercept(tabId, nonce);
       if (error instanceof FetchCancelledError) {
@@ -519,6 +542,10 @@ export class ExternalRequestHandler {
         reason: '横取りなし / method=不明 / status=なし / contentType=不明',
         stepTimings,
       };
+    } finally {
+      if (session.inflightDownload === pending) {
+        session.inflightDownload = null;
+      }
     }
 
     if (!stepResult.success) {
