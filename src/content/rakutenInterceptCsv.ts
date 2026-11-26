@@ -172,7 +172,7 @@ async function runFetch(
       nonce
     );
   } finally {
-    disarm();
+    disarm(nonce);
   }
 }
 
@@ -435,7 +435,7 @@ function restoreNavigation(): void {
 }
 
 export function disarm(nonce?: string): void {
-  if (nonce && currentNonce !== nonce) {
+  if (nonce !== undefined && currentNonce !== nonce) {
     return;
   }
   if (originals) {

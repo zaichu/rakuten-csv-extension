@@ -527,6 +527,58 @@ describe('externalRequestHandler', () => {
       release()
     })
 
+    it('手順応答後で横取り結果を待っている処理にもクリック中止を通知する', async () => {
+      const executor = createDownloadExecutor()
+      const handler = new ExternalRequestHandler({
+        downloadRunner: executor,
+        allowedOrigins: ALLOWED_PATTERNS,
+      })
+      const actions: Array<{ action: string; payload?: Record<string, unknown> }> = []
+      let firstExecutionId: string | undefined
+      let calls = 0
+      vi.spyOn(executor, 'executeDownloadRequest').mockImplementation(async (message) => {
+        calls += 1
+        const { executionId, interceptNonce } = message.payload
+        if (calls === 1) {
+          firstExecutionId = executionId
+        } else if (interceptNonce) {
+          setTimeout(() => handler.resolveIntercept({
+            nonce: interceptNonce,
+            ok: true,
+            content: CSV_CONTENT,
+            contentType: 'text/csv',
+            status: 200,
+            requestType: 'anchor',
+            method: 'GET',
+          }), 0)
+        }
+        return { success: true, message: 'CSVクリックを予約しました' }
+      })
+      setTabsSendMessageImpl((_tabId, message, callback) => {
+        actions.push(message)
+        if (message.action === 'check-login-state') {
+          callback?.({ success: true, loggedIn: true })
+        } else {
+          callback?.({ success: true })
+        }
+      })
+      const first = createPort(ALLOWED_ORIGIN)
+      const second = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(first.port)
+      first.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitUntil(() => firstExecutionId !== undefined)
+
+      handler.handleConnection(second.port)
+      second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+
+      await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
+      expect(actions).toContainEqual({
+        action: 'cancel-csv-download',
+        payload: { executionId: firstExecutionId },
+      })
+    })
+
     it('実行中に違う種類の依頼が来たら前の手順の終了を待たず新しい種類だけ取る', async () => {
       const executor = createDownloadExecutor()
       const handler = new ExternalRequestHandler({

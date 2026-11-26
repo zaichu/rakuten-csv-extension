@@ -27,6 +27,27 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
     expect(isArmed()).toBe(false)
   })
 
+  it('古いCSV通信の完了は新しい横取りを解除しない', async () => {
+    let finishFetch!: (response: Response) => void
+    vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => {
+      finishFetch = resolve
+    }))
+
+    arm('old-run')
+    const form = document.createElement('form')
+    form.action = 'https://example.com/csv'
+    document.body.appendChild(form)
+    form.submit()
+
+    arm('new-run')
+    finishFetch(new Response(new ArrayBuffer(1), { status: 200, headers: { 'content-type': 'text/csv' } }))
+    await flush()
+    await flush()
+
+    expect(isArmed()).toBe(true)
+    disarm('new-run')
+  })
+
   it('合図なしでは横取りしない', async () => {
     const fetchSpy = vi.fn()
     vi.stubGlobal('fetch', fetchSpy)

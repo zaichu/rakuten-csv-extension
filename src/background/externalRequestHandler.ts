@@ -297,6 +297,14 @@ export class ExternalRequestHandler {
   private abortSession(session: ActiveFetch): void {
     session.cancelled = true;
     session.abortController.abort();
+    if (session.rakutenTabId !== undefined) {
+      chrome.tabs.sendMessage(session.rakutenTabId, {
+        action: 'cancel-csv-download',
+        payload: { executionId: session.executionId },
+      }, () => {
+        void chrome.runtime.lastError;
+      });
+    }
     session.notifyCancel();
   }
 
