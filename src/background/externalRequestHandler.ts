@@ -61,7 +61,7 @@ interface ActiveFetch {
   rakutenTabId?: number;
   disconnectListener?: () => void;
   tabRemovedListener?: (tabId: number) => void;
-  /** 実行中のダウンロード手順。新しい依頼はこの終了を待ってから始める（同じタブの操作が混ざらないように） */
+  /** 実行中のダウンロード手順 */
   inflightDownload: Promise<unknown> | null;
 }
 
@@ -151,10 +151,6 @@ export class ExternalRequestHandler {
 
   /** 実行中の取得（同時に1件だけ。新しい依頼は前の取得を中止してやり直す） */
   private active: ActiveFetch | null = null;
-  /** 中止された取得の未完了のダウンロード手順。次の取得はこの終了を待ってから始める */
-  private draining: Promise<unknown> | null = null;
-  /** 依頼の通し番号。待ちのあいだに新しい依頼が来たら、古い待ちは中止する */
-  private requestSerial = 0;
 
   constructor(config: ExternalRequestHandlerConfig) {
     this.downloadRunner = config.downloadRunner;
@@ -198,42 +194,6 @@ export class ExternalRequestHandler {
     if (this.active) {
       this.abortActiveForNewRequest();
       // 中止したあと、新しい依頼として最初から行うため、そのまま下へ進む
-    }
-
-    const ticket = ++this.requestSerial;
-
-    // 前の手順の終了を待つ（同じタブの操作が混ざらないように）
-    const inflight = this.draining;
-    if (inflight) {
-      // 待ちのあいだの切断を見逃さないよう、先に監視を付ける
-      let disconnected = false;
-      const onDisconnect = (): void => {
-        disconnected = true;
-      };
-      port.onDisconnect.addListener(onDisconnect);
-      await inflight.then(
-        () => undefined,
-        () => undefined
-      );
-      try {
-        port.onDisconnect.removeListener?.(onDisconnect);
-      } catch {
-        // ignore
-      }
-      if (disconnected) {
-        // 待っているあいだに依頼元が閉じたので、取得を始めない
-        return;
-      }
-      if (ticket !== this.requestSerial) {
-        // 待ちのあいだにより新しい依頼が来たので、こちらは中止する
-        try {
-          port.postMessage(errorResponse(FETCH_CANCELLED_MESSAGE));
-        } catch {
-          // 閉じた画面への送信は無視する
-        }
-        return;
-      }
-      this.draining = null;
     }
 
     const session = this.createSession(port, request.kinds);
@@ -307,8 +267,7 @@ export class ExternalRequestHandler {
    * 実行中の取得を中止する（新しい依頼が来たとき用）
    *
    * 残っている接続先へ中止をすぐ返し、開いたタブを閉じ、状態を空ける。
-   * 前の実行のタブ操作の終了は draining に残し、新しい依頼の開始は
-   * handleRequest の待ちでそろえる（同じタブの操作が混ざらないように）。
+   * 前の実行の非同期処理は新しい依頼の開始を妨げない。
    * 中止された側の非同期の流れは競合で抜け、後始末だけして何も送らない。
    */
   private abortActiveForNewRequest(): void {
@@ -333,17 +292,11 @@ export class ExternalRequestHandler {
   /**
    * 実行中の取得を止める（3つのきっかけの共通処理）
    *
-   * 未完了のダウンロード手順は draining に残し、次の取得はその終了を
-   * 待ってから始める。切断・タブ終了の場合もここで残すため、切断後の
-   * 再依頼も前の手順と混ざらない。
+   * 未完了のダウンロード手順は結果を無視し、新しい依頼はすぐ開始する。
    */
   private abortSession(session: ActiveFetch): void {
     session.cancelled = true;
     session.notifyCancel();
-    const inflight = session.inflightDownload;
-    if (inflight) {
-      this.draining = inflight;
-    }
   }
 
   /**
