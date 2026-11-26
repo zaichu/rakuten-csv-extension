@@ -39,6 +39,8 @@ class RakutenCsvExtension {
   private passkeyLoginClicked = false;
   private static readonly passkeyLoginButtonSelector = 'button#login-passkey';
   private readonly interceptListeners = new Map<string, (event: MessageEvent) => void>();
+  private readonly downloadControllers = new Map<string, AbortController>();
+  private readonly scheduledClicks = new Map<string, number>();
 
   private constructor() {
     this.initialize();
@@ -109,7 +111,32 @@ class RakutenCsvExtension {
   ): Promise<ContentScriptResponse> {
     switch (message.action) {
       case 'execute-csv-download-steps':
-        return this.handleCsvDownloadStepsExecution(message, receivedAt);
+        {
+          const executionId = message.payload.executionId;
+          if (!executionId) {
+            return this.handleCsvDownloadStepsExecution(message, receivedAt);
+          }
+          const controller = new AbortController();
+          this.downloadControllers.set(executionId, controller);
+          try {
+            return await this.handleCsvDownloadStepsExecution(message, receivedAt, controller.signal);
+          } finally {
+            if (this.downloadControllers.get(executionId) === controller) {
+              this.downloadControllers.delete(executionId);
+            }
+          }
+        }
+
+      case 'cancel-csv-download':
+        this.downloadControllers.get(message.payload.executionId)?.abort();
+        {
+          const timer = this.scheduledClicks.get(message.payload.executionId);
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+            this.scheduledClicks.delete(message.payload.executionId);
+          }
+        }
+        return { success: true, message: 'cancelled' };
 
       case 'check-csv-download-step':
         return this.checkCsvDownloadStep(message);
@@ -217,7 +244,7 @@ class RakutenCsvExtension {
     this.clickElementSafely(button, 'パスキーログイン', selector);
   }
 
-  private async armCsvIntercept(nonce?: string): Promise<DownloadResponse> {
+  private async armCsvIntercept(nonce?: string, signal?: AbortSignal): Promise<DownloadResponse> {
     const n = nonce ?? '';
     if (!this.interceptListeners.has(n)) {
       const resultListener = (event: MessageEvent): void => {
@@ -281,7 +308,19 @@ class RakutenCsvExtension {
     window.postMessage({ type: CSV_INTERCEPT_ARM_TYPE, nonce: n }, '*');
 
     return new Promise<DownloadResponse>((resolve) => {
+      const onAbort = (): void => {
+        window.clearTimeout(timeout);
+        window.removeEventListener('message', ackListener);
+        const resultListener = this.interceptListeners.get(n);
+        if (resultListener) {
+          window.removeEventListener('message', resultListener);
+          this.interceptListeners.delete(n);
+        }
+        window.postMessage({ type: CSV_INTERCEPT_DISARM_TYPE, nonce: n }, '*');
+        resolve({ success: false, error: '取得を中止しました', code: 'cancelled' });
+      };
       const timeout = window.setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
         window.removeEventListener('message', ackListener);
         const resultListener = this.interceptListeners.get(n);
         if (resultListener) {
@@ -304,9 +343,15 @@ class RakutenCsvExtension {
           return;
         }
         window.clearTimeout(timeout);
+        signal?.removeEventListener('abort', onAbort);
         window.removeEventListener('message', ackListener);
         resolve({ success: true, message: 'armed' });
       };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
       window.addEventListener('message', ackListener);
     });
   }
@@ -338,9 +383,10 @@ class RakutenCsvExtension {
    */
   private async handleCsvDownloadStepsExecution(
     message: CsvDownloadStepsInstruction,
-    receivedAt: number = Date.now()
+    receivedAt: number = Date.now(),
+    signal?: AbortSignal
   ): Promise<DownloadResponse> {
-    const { downloadSteps, selectors, interceptNonce } = message.payload;
+    const { downloadSteps, selectors, interceptNonce, executionId } = message.payload;
 
     console.log(`CSVダウンロードステップ群実行: ${downloadSteps.join(', ')}`);
 
@@ -357,7 +403,8 @@ class RakutenCsvExtension {
 
     for (const step of downloadSteps) {
       try {
-        const result = await this.executeDownloadStep(step, selectors, interceptNonce);
+        this.throwIfAborted(signal);
+        const result = await this.executeDownloadStep(step, selectors, interceptNonce, signal, executionId);
         console.log(`ステップ ${step} 完了:`, result);
 
         if (result.contentTimings) {
@@ -392,7 +439,9 @@ class RakutenCsvExtension {
   private async executeDownloadStep(
     step: CsvDownloadStep,
     selectors: CsvSelectors,
-    interceptNonce?: string
+    interceptNonce?: string,
+    signal?: AbortSignal,
+    executionId?: string
   ): Promise<DownloadResponse> {
     const definition: CsvDownloadStepDefinition | undefined = CSV_DOWNLOAD_STEP_DEFINITIONS[step];
     if (!definition) {
@@ -404,7 +453,7 @@ class RakutenCsvExtension {
     }
 
     if (step === 'download-csv' && interceptNonce) {
-      const armResult = await this.armCsvIntercept(interceptNonce);
+      const armResult = await this.armCsvIntercept(interceptNonce, signal);
       if (!armResult.success) {
         return armResult;
       }
@@ -413,14 +462,16 @@ class RakutenCsvExtension {
     if (step === 'download-csv') {
       return this.runClickStep(selectors[definition.selectorKey], definition.actionName, {
         requireInteractable: definition.requireInteractable,
-        clickAfterResponse: true
+        clickAfterResponse: true,
+        signal,
+        executionId,
       });
     }
 
     return this.runClickStep(
       selectors[definition.selectorKey],
       definition.actionName,
-      definition.requireInteractable ? { requireInteractable: true } : undefined
+      definition.requireInteractable ? { requireInteractable: true, signal, executionId } : { signal, executionId }
     );
   }
 
@@ -437,6 +488,8 @@ class RakutenCsvExtension {
       requireInteractable?: boolean;
       beforeClick?: () => Promise<void>;
       clickAfterResponse?: boolean;
+      signal?: AbortSignal;
+      executionId?: string;
     }
   ): Promise<DownloadResponse> {
     // content script がメッセージを受け取った時刻（service worker 側で送信からの時間を計算する）
@@ -447,8 +500,9 @@ class RakutenCsvExtension {
     }
 
     const element = options?.requireInteractable
-      ? await this.findElement(selector, this.elementTimeout, true)
-      : await this.findElement(selector);
+      ? await this.findElement(selector, this.elementTimeout, true, options?.signal)
+      : await this.findElement(selector, this.elementTimeout, false, options?.signal);
+    this.throwIfAborted(options?.signal);
 
     const buttonFoundAt = Date.now();
 
@@ -459,12 +513,21 @@ class RakutenCsvExtension {
     if (options?.clickAfterResponse) {
       const buttonFoundDurationMs = Math.max(0, buttonFoundAt - receivedAt);
       // クリックでページが破棄されると sendResponse が届かなくなるため、応答の後にクリックする。
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        if (options.executionId) {
+          this.scheduledClicks.delete(options.executionId);
+        }
+        if (options.signal?.aborted) {
+          return;
+        }
         const result = this.clickElementSafely(element, actionName, selector);
         if (!result.success) {
           console.warn(result.error);
         }
       }, 0);
+      if (options.executionId) {
+        this.scheduledClicks.set(options.executionId, timer);
+      }
 
       return {
         success: true,
@@ -483,7 +546,8 @@ class RakutenCsvExtension {
   private async findElement(
     selectorGroup: string,
     timeout: number = this.elementTimeout,
-    requireInteractable: boolean = false
+    requireInteractable: boolean = false,
+    signal?: AbortSignal
   ): Promise<Element> {
     const selectors = selectorGroup.split(',').map(s => s.trim());
 
@@ -512,7 +576,8 @@ class RakutenCsvExtension {
     // なった時点で押す
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
-      await sleep(this.elementPollInterval);
+      this.throwIfAborted(signal);
+      await this.sleepUnlessAborted(this.elementPollInterval, signal);
       const found = findMatching();
       if (found) {
         console.log(`動的に要素が見つかりました: ${found.selector}`);
@@ -521,6 +586,32 @@ class RakutenCsvExtension {
     }
 
     throw new Error(`要素が見つかりませんでした: ${selectorGroup} (${timeout}ms)`);
+  }
+
+  private throwIfAborted(signal?: AbortSignal): void {
+    if (signal?.aborted) {
+      throw new Error('取得を中止しました');
+    }
+  }
+
+  private sleepUnlessAborted(ms: number, signal?: AbortSignal): Promise<void> {
+    if (!signal) {
+      return sleep(ms);
+    }
+    if (signal.aborted) {
+      return Promise.reject(new Error('取得を中止しました'));
+    }
+    return new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = (): void => {
+        window.clearTimeout(timer);
+        reject(new Error('取得を中止しました'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   /**
