@@ -190,16 +190,20 @@ function mockBlockingDownload(
   handler: ExternalRequestHandler,
   executor: DownloadStepExecutor,
   blockedKinds: readonly CsvDownloadType[]
-): { release: () => void; waitForBlock: () => Promise<void> } {
+): { release: () => void; wasAborted: () => boolean; waitForBlock: () => Promise<void> } {
   let release!: () => void
   const gate = new Promise<void>((resolve) => {
     release = resolve
   })
   let blocked = false
-  vi.spyOn(executor, 'executeDownloadRequest').mockImplementation(async (message) => {
+  let blockUsed = false
+  let capturedSignal: AbortSignal | undefined
+  vi.spyOn(executor, 'executeDownloadRequest').mockImplementation(async (message, _reportStep, signal) => {
     const kind = message.payload.selectedOptions[0]
-    if (blockedKinds.includes(kind)) {
+    if (!blockUsed && blockedKinds.includes(kind)) {
+      blockUsed = true
       blocked = true
+      capturedSignal = signal
       await gate
     }
     const nonce = (message.payload as { interceptNonce?: string }).interceptNonce
@@ -218,7 +222,7 @@ function mockBlockingDownload(
     }
     return { success: true, message: `${kind} を取得しました` }
   })
-  return { release, waitForBlock: () => waitUntil(() => blocked) }
+  return { release, wasAborted: () => capturedSignal?.aborted ?? false, waitForBlock: () => waitUntil(() => blocked) }
 }
 
 describe('externalRequestHandler', () => {
@@ -496,13 +500,13 @@ describe('externalRequestHandler', () => {
       expect(result.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
     })
 
-    it('実行中に同じ種類の依頼が来たら前を中止して前の手順の終了を待ってから始まる', async () => {
+    it('実行中に同じ種類の依頼が来たら前の手順の終了を待たずに始まる', async () => {
       const executor = createDownloadExecutor()
       const handler = new ExternalRequestHandler({
         downloadRunner: executor,
         allowedOrigins: ALLOWED_PATTERNS,
       })
-      const { release, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
+      const { release, wasAborted, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
       const second = createPort(ALLOWED_ORIGIN)
 
@@ -515,18 +519,67 @@ describe('externalRequestHandler', () => {
 
       const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
       expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
-      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）。
-      // 少し待っても始まらないことを確かめる（待ちがなければモックは即実行されるため）。
-      await new Promise((resolve) => setTimeout(resolve, 50))
-      expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(1)
-      release()
-
+      expect(wasAborted()).toBe(true)
+      await waitUntil(() => vi.mocked(executor.executeDownloadRequest).mock.calls.length === 2)
       const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
       expect(retried.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
       expect(second.posted.some(isError)).toBe(false)
+      release()
     })
 
-    it('実行中に違う種類の依頼が来たら前を中止して前の手順の終了を待ってから新しい種類だけ取る', async () => {
+    it('手順応答後で横取り結果を待っている処理にもクリック中止を通知する', async () => {
+      const executor = createDownloadExecutor()
+      const handler = new ExternalRequestHandler({
+        downloadRunner: executor,
+        allowedOrigins: ALLOWED_PATTERNS,
+      })
+      const actions: Array<{ action: string; payload?: Record<string, unknown> }> = []
+      let firstExecutionId: string | undefined
+      let calls = 0
+      vi.spyOn(executor, 'executeDownloadRequest').mockImplementation(async (message) => {
+        calls += 1
+        const { executionId, interceptNonce } = message.payload
+        if (calls === 1) {
+          firstExecutionId = executionId
+        } else if (interceptNonce) {
+          setTimeout(() => handler.resolveIntercept({
+            nonce: interceptNonce,
+            ok: true,
+            content: CSV_CONTENT,
+            contentType: 'text/csv',
+            status: 200,
+            requestType: 'anchor',
+            method: 'GET',
+          }), 0)
+        }
+        return { success: true, message: 'CSVクリックを予約しました' }
+      })
+      setTabsSendMessageImpl((_tabId, message, callback) => {
+        actions.push(message)
+        if (message.action === 'check-login-state') {
+          callback?.({ success: true, loggedIn: true })
+        } else {
+          callback?.({ success: true })
+        }
+      })
+      const first = createPort(ALLOWED_ORIGIN)
+      const second = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(first.port)
+      first.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitUntil(() => firstExecutionId !== undefined)
+
+      handler.handleConnection(second.port)
+      second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+
+      await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
+      expect(actions).toContainEqual({
+        action: 'cancel-csv-download',
+        payload: { executionId: firstExecutionId },
+      })
+    })
+
+    it('実行中に違う種類の依頼が来たら前の手順の終了を待たず新しい種類だけ取る', async () => {
       const executor = createDownloadExecutor()
       const handler = new ExternalRequestHandler({
         downloadRunner: executor,
@@ -545,12 +598,8 @@ describe('externalRequestHandler', () => {
 
       const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
       expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
-      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）。
-      // 少し待っても始まらないことを確かめる（待ちがなければモックは即実行されるため）。
-      await new Promise((resolve) => setTimeout(resolve, 50))
-      expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(1)
+      await waitUntil(() => vi.mocked(executor.executeDownloadRequest).mock.calls.length === 2)
       release()
-
       const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
       expect(retried.csvs.map((csv) => csv.kind)).toEqual(['dividend'])
     })
@@ -579,10 +628,7 @@ describe('externalRequestHandler', () => {
       handler.handleConnection(second.port)
       second.listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['dividend'] })
 
-      // 前の手順が終わるまで新しい取得は始まらない（同じタブの操作が混ざらない）。
-      // 少し待っても始まらないことを確かめる（待ちがなければモックは即実行されるため）。
-      await new Promise((resolve) => setTimeout(resolve, 50))
-      expect(vi.mocked(executor.executeDownloadRequest).mock.calls.length).toBe(1)
+      await waitUntil(() => vi.mocked(executor.executeDownloadRequest).mock.calls.length === 2)
       release()
       const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
       expect(retried.csvs.map((csv) => csv.kind)).toEqual(['dividend'])

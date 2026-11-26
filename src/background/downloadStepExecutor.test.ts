@@ -503,6 +503,49 @@ describe('待ちの短縮とステップごとの計測', () => {
   })
 })
 
+describe('取得キャンセル', () => {
+  beforeEach(() => {
+    silenceConsole()
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    resetTestDoubles()
+  })
+
+  it('実行中のコンテンツ操作を中止し、待ち続けない', async () => {
+    const executor = createExecutor()
+    const controller = new AbortController()
+    const actions: string[] = []
+    let finishSteps: ((response: DownloadResponse) => void) | undefined
+    setTabsSendMessageImpl((_tabId, message, callback) => {
+      actions.push(message.action)
+      if (message.action === 'check-connection') {
+        callback?.({ success: true })
+      } else if (message.action === 'check-csv-download-step') {
+        callback?.({ success: true, documentId: 'doc' })
+      } else if (message.action === 'execute-csv-download-steps') {
+        finishSteps = callback as ((response: DownloadResponse) => void) | undefined
+      }
+    })
+
+    const pending = executor.executeDownloadRequest({
+      ...downloadRequest(),
+      payload: { ...downloadRequest().payload, executionId: 'old-run' },
+    }, undefined, controller.signal)
+    await vi.waitFor(() => expect(actions).toContain('execute-csv-download-steps'))
+
+    controller.abort()
+    const result = await pending
+    expect(result).toMatchObject({ success: false, code: 'cancelled' })
+    expect(actions).toContain('cancel-csv-download')
+
+    finishSteps?.({ success: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(actions.filter((action) => action === 'execute-csv-download-steps')).toHaveLength(1)
+  })
+})
+
 describe('コンテンツスクリプト不在時の再読み込み処理', () => {
   beforeEach(() => {
     silenceConsole()
