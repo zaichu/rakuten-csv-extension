@@ -60,6 +60,27 @@ describe('rakutenContentScript ステップ実行', () => {
   })
 
   describe('次のステップの要素の問い合わせ', () => {
+    it('キャンセル通知で要素待ちを止める', async () => {
+      vi.useFakeTimers()
+      const pending = sendMessage({
+        action: 'execute-csv-download-steps',
+        payload: {
+          downloadSteps: ['navigate-to-page'],
+          selectors: { menuLink: '#missing' },
+          executionId: 'cancelled-run',
+        },
+      })
+
+      await sendMessage({
+        action: 'cancel-csv-download',
+        payload: { executionId: 'cancelled-run' },
+      })
+
+      await expect(pending).resolves.toMatchObject({ success: false, error: '取得を中止しました' })
+      expect(vi.getTimerCount()).toBe(0)
+      vi.useRealTimers()
+    })
+
     it.each([
       ['navigate-to-page', 'menuLink'],
       ['select-tab', 'tabSelector'],
@@ -442,6 +463,30 @@ describe('rakutenContentScript ステップ実行', () => {
       expect(safeClickSpy).not.toHaveBeenCalled()
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(order).toEqual(['response', 'click'])
+    })
+
+    it('キャンセルされた予約済みのCSVクリックを実行しない', async () => {
+      const button = document.createElement('button')
+      button.id = 'csv-cancel'
+      document.body.appendChild(button)
+      makeInteractable(button)
+      const safeClick = vi.spyOn(DomUtils, 'safeClick')
+
+      await sendMessage({
+        action: 'execute-csv-download-steps',
+        payload: {
+          downloadSteps: ['download-csv'],
+          selectors: { csvButton: '#csv-cancel' },
+          executionId: 'scheduled-click',
+        },
+      })
+      await sendMessage({
+        action: 'cancel-csv-download',
+        payload: { executionId: 'scheduled-click' },
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(safeClick).not.toHaveBeenCalled()
     })
   })
 

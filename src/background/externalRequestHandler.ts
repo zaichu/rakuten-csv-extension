@@ -55,14 +55,14 @@ interface ActiveFetch {
   readonly port: chrome.runtime.Port;
   readonly kinds: readonly CsvDownloadType[];
   cancelled: boolean;
+  readonly executionId: string;
+  readonly abortController: AbortController;
   readonly notifyCancel: () => void;
   readonly cancelledPromise: Promise<void>;
   createdTabId?: number;
   rakutenTabId?: number;
   disconnectListener?: () => void;
   tabRemovedListener?: (tabId: number) => void;
-  /** 実行中のダウンロード手順。新しい依頼はこの終了を待ってから始める（同じタブの操作が混ざらないように） */
-  inflightDownload: Promise<unknown> | null;
 }
 
 const DEFAULT_LOGIN_WAIT_TIMEOUT_MS = 180_000;
@@ -151,10 +151,6 @@ export class ExternalRequestHandler {
 
   /** 実行中の取得（同時に1件だけ。新しい依頼は前の取得を中止してやり直す） */
   private active: ActiveFetch | null = null;
-  /** 中止された取得の未完了のダウンロード手順。次の取得はこの終了を待ってから始める */
-  private draining: Promise<unknown> | null = null;
-  /** 依頼の通し番号。待ちのあいだに新しい依頼が来たら、古い待ちは中止する */
-  private requestSerial = 0;
 
   constructor(config: ExternalRequestHandlerConfig) {
     this.downloadRunner = config.downloadRunner;
@@ -198,42 +194,6 @@ export class ExternalRequestHandler {
     if (this.active) {
       this.abortActiveForNewRequest();
       // 中止したあと、新しい依頼として最初から行うため、そのまま下へ進む
-    }
-
-    const ticket = ++this.requestSerial;
-
-    // 前の手順の終了を待つ（同じタブの操作が混ざらないように）
-    const inflight = this.draining;
-    if (inflight) {
-      // 待ちのあいだの切断を見逃さないよう、先に監視を付ける
-      let disconnected = false;
-      const onDisconnect = (): void => {
-        disconnected = true;
-      };
-      port.onDisconnect.addListener(onDisconnect);
-      await inflight.then(
-        () => undefined,
-        () => undefined
-      );
-      try {
-        port.onDisconnect.removeListener?.(onDisconnect);
-      } catch {
-        // ignore
-      }
-      if (disconnected) {
-        // 待っているあいだに依頼元が閉じたので、取得を始めない
-        return;
-      }
-      if (ticket !== this.requestSerial) {
-        // 待ちのあいだにより新しい依頼が来たので、こちらは中止する
-        try {
-          port.postMessage(errorResponse(FETCH_CANCELLED_MESSAGE));
-        } catch {
-          // 閉じた画面への送信は無視する
-        }
-        return;
-      }
-      this.draining = null;
     }
 
     const session = this.createSession(port, request.kinds);
@@ -307,9 +267,8 @@ export class ExternalRequestHandler {
    * 実行中の取得を中止する（新しい依頼が来たとき用）
    *
    * 残っている接続先へ中止をすぐ返し、開いたタブを閉じ、状態を空ける。
-   * 前の実行のタブ操作の終了は draining に残し、新しい依頼の開始は
-   * handleRequest の待ちでそろえる（同じタブの操作が混ざらないように）。
-   * 中止された側の非同期の流れは競合で抜け、後始末だけして何も送らない。
+   * 中止信号を実行側とコンテンツスクリプトへ伝え、新しい依頼を開始する。
+   * 中止された側は後始末だけを行い、結果を返さない。
    */
   private abortActiveForNewRequest(): void {
     const previous = this.active;
@@ -333,17 +292,20 @@ export class ExternalRequestHandler {
   /**
    * 実行中の取得を止める（3つのきっかけの共通処理）
    *
-   * 未完了のダウンロード手順は draining に残し、次の取得はその終了を
-   * 待ってから始める。切断・タブ終了の場合もここで残すため、切断後の
-   * 再依頼も前の手順と混ざらない。
+   * 実行中のタブ操作へ中止を伝え、新しい依頼の開始を妨げない。
    */
   private abortSession(session: ActiveFetch): void {
     session.cancelled = true;
-    session.notifyCancel();
-    const inflight = session.inflightDownload;
-    if (inflight) {
-      this.draining = inflight;
+    session.abortController.abort();
+    if (session.rakutenTabId !== undefined) {
+      chrome.tabs.sendMessage(session.rakutenTabId, {
+        action: 'cancel-csv-download',
+        payload: { executionId: session.executionId },
+      }, () => {
+        void chrome.runtime.lastError;
+      });
     }
+    session.notifyCancel();
   }
 
   /**
@@ -379,9 +341,10 @@ export class ExternalRequestHandler {
       port,
       kinds: [...kinds],
       cancelled: false,
+      executionId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+      abortController: new AbortController(),
       notifyCancel,
       cancelledPromise,
-      inflightDownload: null,
     };
   }
 
@@ -572,7 +535,6 @@ export class ExternalRequestHandler {
     const resultPromise = this.waitForInterceptResult(nonce);
 
     let stepResult: DownloadResponse;
-    // 新しい依頼はこの手順の終了を待ってから始めるため、実行中の手順を覚えておく
     const pending = this.downloadRunner.executeDownloadRequest(
       {
         action: 'download-csv-request',
@@ -580,11 +542,12 @@ export class ExternalRequestHandler {
           selectedOptions: [kind],
           tabId,
           interceptNonce: nonce,
+          executionId: session.executionId,
         },
       },
-      reportStep
+      reportStep,
+      session.abortController.signal
     );
-    session.inflightDownload = pending;
     try {
       stepResult = await this.raceWithCancel(session, pending);
     } catch (error) {
@@ -597,10 +560,6 @@ export class ExternalRequestHandler {
         reason: '横取りなし / method=不明 / status=なし / contentType=不明',
         stepTimings,
       };
-    } finally {
-      if (session.inflightDownload === pending) {
-        session.inflightDownload = null;
-      }
     }
 
     if (!stepResult.success) {
