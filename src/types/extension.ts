@@ -65,6 +65,7 @@ export interface CsvDownloadMessage extends ChromeMessage {
     readonly selectedOptions: ReadonlyArray<CsvDownloadType>;
     readonly tabId?: number;
     readonly interceptNonce?: string;
+    readonly executionId?: string;
   };
 }
 
@@ -79,6 +80,7 @@ export interface CsvDownloadStepsInstruction extends ChromeMessage {
     readonly downloadSteps: readonly CsvDownloadStep[];
     readonly selectors: CsvSelectors;
     readonly interceptNonce?: string;
+    readonly executionId?: string;
   };
 }
 
@@ -113,6 +115,7 @@ export type ContentScriptMessage =
   | ExtensionUpdatedMessage
   | CheckLoginStateInstruction
   | { readonly action: 'check-connection' }
+  | { readonly action: 'cancel-csv-download'; readonly payload: { readonly executionId: string } }
   | { readonly action: 'arm-csv-intercept'; readonly payload?: { readonly nonce?: string } }
   | { readonly action: 'disarm-csv-intercept'; readonly payload?: { readonly nonce?: string } };
 

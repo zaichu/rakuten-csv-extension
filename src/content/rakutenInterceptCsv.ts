@@ -434,7 +434,10 @@ function restoreNavigation(): void {
   navigationListener = undefined;
 }
 
-export function disarm(): void {
+export function disarm(nonce?: string): void {
+  if (nonce && currentNonce !== nonce) {
+    return;
+  }
   if (originals) {
     restoreFormMethods();
     restoreLocation();
@@ -456,7 +459,10 @@ export function disarm(): void {
 
 export function arm(nonce?: string): void {
   if (armed) {
-    return;
+    if (currentNonce === nonce) {
+      return;
+    }
+    disarm(currentNonce);
   }
   originals = {
     formSubmit: HTMLFormElement.prototype.submit,
@@ -506,7 +512,7 @@ if (typeof window !== 'undefined') {
       return;
     }
     if (data.type === CSV_INTERCEPT_DISARM_TYPE) {
-      disarm();
+      disarm(data.nonce);
     }
   });
 }

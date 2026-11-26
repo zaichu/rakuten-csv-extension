@@ -106,13 +106,29 @@ export class DownloadStepExecutor {
    */
   async executeDownloadRequest(
     message: CsvDownloadMessage,
-    reportStep?: StepTimingReporter
+    reportStep?: StepTimingReporter,
+    signal?: AbortSignal
   ): Promise<DownloadResponse> {
     const { selectedOptions, tabId, interceptNonce } = message.payload;
+    const executionId = message.payload.executionId ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    let targetTabId: number | undefined;
+    const cancelExecution = (): void => {
+      if (targetTabId === undefined) {
+        return;
+      }
+      chrome.tabs.sendMessage(targetTabId, {
+        action: 'cancel-csv-download',
+        payload: { executionId },
+      }, () => {
+        void chrome.runtime.lastError;
+      });
+    };
+    signal?.addEventListener('abort', cancelExecution, { once: true });
 
     try {
       // タブIDの決定
-      const targetTabId = await this.determineTargetTab(tabId);
+      targetTabId = await this.raceWithAbort(this.determineTargetTab(tabId), signal);
+      this.throwIfAborted(signal);
 
       // 楽天証券タブの確認
       if (!this.tabState.hasRakutenTab(targetTabId)) {
@@ -120,11 +136,14 @@ export class DownloadStepExecutor {
       }
 
       // コンテンツスクリプトへの疎通確認
-      const connected = await this.checkContentScriptConnection(targetTabId);
+      const connected = await this.raceWithAbort(this.checkContentScriptConnection(targetTabId), signal);
+      this.throwIfAborted(signal);
       if (!connected) {
-        await this.reloadTabAndWait(targetTabId);
+        await this.raceWithAbort(this.reloadTabAndWait(targetTabId), signal);
+        this.throwIfAborted(signal);
         // 再読み込み後、再度疎通確認
-        const reconnected = await this.checkContentScriptConnection(targetTabId);
+        const reconnected = await this.raceWithAbort(this.checkContentScriptConnection(targetTabId), signal);
+        this.throwIfAborted(signal);
         if (!reconnected) {
           return {
             success: false,
@@ -140,7 +159,9 @@ export class DownloadStepExecutor {
           targetTabId,
           downloadType,
           reportStep,
-          interceptNonce
+          interceptNonce,
+          executionId,
+          signal
         );
 
         if (!result.success) {
@@ -154,11 +175,16 @@ export class DownloadStepExecutor {
       };
 
     } catch (error) {
+      if (signal?.aborted) {
+        return { success: false, error: '取得を中止しました', code: 'cancelled' };
+      }
       this.logError('CSVダウンロードリクエスト処理エラー:', error);
       return {
         success: false,
         error: error instanceof Error ? error.message : '予期しないエラーが発生しました'
       };
+    } finally {
+      signal?.removeEventListener('abort', cancelExecution);
     }
   }
 
@@ -169,7 +195,9 @@ export class DownloadStepExecutor {
     tabId: number,
     downloadType: CsvDownloadType,
     reportStep?: StepTimingReporter,
-    interceptNonce?: string
+    interceptNonce?: string,
+    executionId?: string,
+    signal?: AbortSignal
   ): Promise<DownloadResponse> {
     const config = RakutenUtils.getCsvDownloadConfig(downloadType);
 
@@ -180,7 +208,7 @@ export class DownloadStepExecutor {
       };
     }
 
-    return this.executeDownloadSequence(tabId, config, reportStep, interceptNonce);
+    return this.executeDownloadSequence(tabId, config, reportStep, interceptNonce, executionId, signal);
   }
 
   /**
@@ -220,13 +248,16 @@ export class DownloadStepExecutor {
     tabId: number,
     config: CsvDownloadConfig,
     reportStep?: StepTimingReporter,
-    interceptNonce?: string
+    interceptNonce?: string,
+    executionId?: string,
+    signal?: AbortSignal
   ): Promise<DownloadResponse> {
     const { steps, selectors, description } = config;
     const groups = this.groupSteps(steps);
     let previousDocumentId: string | undefined;
 
     for (const group of groups) {
+      this.throwIfAborted(signal);
       const steps: readonly CsvDownloadStep[] =
         group.kind === 'page-transition' ? [group.step] : group.steps;
 
@@ -235,9 +266,12 @@ export class DownloadStepExecutor {
         steps,
         selectors,
         previousDocumentId,
-        interceptNonce
+        interceptNonce,
+        executionId,
+        signal
       );
       const result = outcome.response;
+      this.throwIfAborted(signal);
 
       if (!result.success) {
         const failedStep = result.step ?? steps[steps.length - 1];
@@ -254,7 +288,7 @@ export class DownloadStepExecutor {
 
       this.reportStepTiming(reportStep, steps, outcome);
       if (group.kind === 'page-transition' && group.step === 'display-data') {
-        await sleep(this.displayUpdateSettleTime);
+        await this.raceWithAbort(sleep(this.displayUpdateSettleTime), signal);
       }
     }
 
@@ -269,13 +303,18 @@ export class DownloadStepExecutor {
     steps: readonly CsvDownloadStep[],
     selectors: CsvDownloadConfig['selectors'],
     previousDocumentId?: string,
-    interceptNonce?: string
+    interceptNonce?: string,
+    executionId?: string,
+    signal?: AbortSignal
   ): Promise<StepExecutionOutcome> {
     const startedAt = Date.now();
     const deadline = startedAt + this.stepTimeout;
     let undeliveredResult: StepExecutionResponse | undefined;
     while (true) {
-      const waited = await this.waitForStepElement(tabId, steps[0], selectors, deadline, previousDocumentId);
+      const waited = await this.raceWithAbort(
+        this.waitForStepElement(tabId, steps[0], selectors, deadline, previousDocumentId, signal), signal
+      );
+      this.throwIfAborted(signal);
       if (!waited.found) {
           return {
             response: undeliveredResult ?? {
@@ -287,9 +326,9 @@ export class DownloadStepExecutor {
         }
       try {
         const sendStartedAt = Date.now();
-        const result = await this.executeSteps(
-          tabId, steps, selectors, deadline - sendStartedAt, interceptNonce
-        );
+        const result = await this.raceWithAbort(this.executeSteps(
+          tabId, steps, selectors, deadline - sendStartedAt, interceptNonce, executionId
+        ), signal);
         const actionCompletedAt = Date.now();
         if (result.success) {
           const completed = await this.completeSuccessfulResult(
@@ -306,6 +345,7 @@ export class DownloadStepExecutor {
 
         return { response: result };
       } catch (error) {
+        this.throwIfAborted(signal);
         return {
           response: {
             success: false,
@@ -346,7 +386,8 @@ export class DownloadStepExecutor {
     step: CsvDownloadStep,
     selectors: CsvDownloadConfig['selectors'],
     deadline: number,
-    previousDocumentId?: string
+    previousDocumentId?: string,
+    signal?: AbortSignal
   ): Promise<StepElementWaitResult> {
     const instruction: CheckCsvDownloadStepInstruction = {
       action: 'check-csv-download-step',
@@ -379,15 +420,16 @@ export class DownloadStepExecutor {
       return query;
     };
     while (Date.now() < deadline && !found) {
+      this.throwIfAborted(signal);
       if (inFlight.size >= this.maxInFlightStepQueries) {
-        await Promise.race(inFlight);
+        await this.raceWithAbort(Promise.race(inFlight), signal);
         if (found) {
           return { found: Date.now() < deadline, documentId: foundDocumentId };
         }
         continue;
       }
       const iterStartedAt = Date.now();
-      const raced = await Promise.race([sendQuery(), sleep(this.elementPollInterval)]);
+      const raced = await this.raceWithAbort(Promise.race([sendQuery(), sleep(this.elementPollInterval)]), signal);
       if (typeof raced === 'object' && raced.found && isFresh(raced.documentId)) {
         return { found: Date.now() < deadline, documentId: raced.documentId };
       }
@@ -481,11 +523,12 @@ export class DownloadStepExecutor {
     steps: readonly CsvDownloadStep[],
     selectors: CsvDownloadConfig['selectors'],
     timeoutMs: number,
-    interceptNonce?: string
+    interceptNonce?: string,
+    executionId?: string
   ): Promise<StepExecutionResponse> {
     const instruction: CsvDownloadStepsInstruction = {
       action: 'execute-csv-download-steps',
-      payload: { downloadSteps: steps, selectors, interceptNonce }
+      payload: { downloadSteps: steps, selectors, interceptNonce, executionId }
     };
     const sendMessagePromise = new Promise<StepExecutionResponse>((resolve) => {
       chrome.tabs.sendMessage(tabId, instruction, (response) => {
@@ -573,6 +616,26 @@ export class DownloadStepExecutor {
     }
 
     return activeTab.id;
+  }
+
+  private throwIfAborted(signal?: AbortSignal): void {
+    if (signal?.aborted) {
+      throw new Error('取得を中止しました');
+    }
+  }
+
+  private raceWithAbort<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) {
+      return task;
+    }
+    if (signal.aborted) {
+      return Promise.reject(new Error('取得を中止しました'));
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => reject(new Error('取得を中止しました'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      task.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    });
   }
 
   /**

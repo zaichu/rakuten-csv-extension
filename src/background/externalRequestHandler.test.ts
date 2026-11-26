@@ -190,16 +190,20 @@ function mockBlockingDownload(
   handler: ExternalRequestHandler,
   executor: DownloadStepExecutor,
   blockedKinds: readonly CsvDownloadType[]
-): { release: () => void; waitForBlock: () => Promise<void> } {
+): { release: () => void; wasAborted: () => boolean; waitForBlock: () => Promise<void> } {
   let release!: () => void
   const gate = new Promise<void>((resolve) => {
     release = resolve
   })
   let blocked = false
-  vi.spyOn(executor, 'executeDownloadRequest').mockImplementation(async (message) => {
+  let blockUsed = false
+  let capturedSignal: AbortSignal | undefined
+  vi.spyOn(executor, 'executeDownloadRequest').mockImplementation(async (message, _reportStep, signal) => {
     const kind = message.payload.selectedOptions[0]
-    if (blockedKinds.includes(kind)) {
+    if (!blockUsed && blockedKinds.includes(kind)) {
+      blockUsed = true
       blocked = true
+      capturedSignal = signal
       await gate
     }
     const nonce = (message.payload as { interceptNonce?: string }).interceptNonce
@@ -218,7 +222,7 @@ function mockBlockingDownload(
     }
     return { success: true, message: `${kind} を取得しました` }
   })
-  return { release, waitForBlock: () => waitUntil(() => blocked) }
+  return { release, wasAborted: () => capturedSignal?.aborted ?? false, waitForBlock: () => waitUntil(() => blocked) }
 }
 
 describe('externalRequestHandler', () => {
@@ -502,7 +506,7 @@ describe('externalRequestHandler', () => {
         downloadRunner: executor,
         allowedOrigins: ALLOWED_PATTERNS,
       })
-      const { release, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
+      const { release, wasAborted, waitForBlock } = mockBlockingDownload(handler, executor, ['assetbalance'])
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
       const second = createPort(ALLOWED_ORIGIN)
 
@@ -515,11 +519,12 @@ describe('externalRequestHandler', () => {
 
       const cancelled = await waitForMessage<ExternalErrorResponse>(posted, isError)
       expect(cancelled).toEqual({ type: 'error', error: '取得を中止しました' })
+      expect(wasAborted()).toBe(true)
       await waitUntil(() => vi.mocked(executor.executeDownloadRequest).mock.calls.length === 2)
-      release()
       const retried = await waitForMessage<FetchLatestCsvResult>(second.posted, isResult)
       expect(retried.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
       expect(second.posted.some(isError)).toBe(false)
+      release()
     })
 
     it('実行中に違う種類の依頼が来たら前の手順の終了を待たず新しい種類だけ取る', async () => {

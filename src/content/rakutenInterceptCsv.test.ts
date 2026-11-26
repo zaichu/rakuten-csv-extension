@@ -16,6 +16,17 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
     vi.restoreAllMocks()
   })
 
+  it('古い実行の解除要求は新しい横取りを解除しない', () => {
+    arm('old-run')
+    arm('new-run')
+
+    disarm('old-run')
+
+    expect(isArmed()).toBe(true)
+    disarm('new-run')
+    expect(isArmed()).toBe(false)
+  })
+
   it('合図なしでは横取りしない', async () => {
     const fetchSpy = vi.fn()
     vi.stubGlobal('fetch', fetchSpy)
