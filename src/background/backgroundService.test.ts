@@ -87,6 +87,18 @@ describe('backgroundService characterization', () => {
     return sendRuntimeMessage(message, {})
   }
 
+  function downloadRequestWithExecutionId(
+    tabId: number | undefined,
+    selectedOptions: readonly CsvDownloadType[],
+    executionId: string
+  ): Promise<unknown> {
+    const message: CsvDownloadMessage = {
+      action: 'download-csv-request',
+      payload: { selectedOptions, tabId, executionId },
+    }
+    return sendRuntimeMessage(message, {})
+  }
+
   function cleanupRegisteredTabs(): void {
     const { rakutenTabs } = getService().getState()
     for (const tabId of Array.from(rakutenTabs)) {
@@ -306,6 +318,71 @@ describe('backgroundService characterization', () => {
       setTabsSendMessageImpl((_tabId, _message, callback) => callback?.({ success: true }))
 
       const response = (await downloadRequest(401, ['dividend'])) as DownloadResponse
+      expect(response.success).toBe(true)
+    })
+  })
+
+  describe('popup の中止と進捗', () => {
+    it('中止メッセージで実行中を中止し、コンテンツへ中止を伝える', async () => {
+      await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(601))
+      let blocked = false
+      setTabsSendMessageImpl((_tabId, message, callback) => {
+        if (message.action === 'execute-csv-download-steps') {
+          blocked = true
+          return
+        }
+        callback?.({ success: true })
+      })
+
+      const executionId = 'popup-cancel-1'
+      const pending = downloadRequestWithExecutionId(601, ['assetbalance'], executionId)
+      await vi.waitFor(() => expect(blocked).toBe(true))
+
+      const cancelResponse = await sendRuntimeMessage(
+        { action: 'cancel-csv-download', payload: { executionId } },
+        {}
+      )
+      expect(cancelResponse).toEqual({ success: true })
+
+      const response = (await pending) as DownloadResponse
+      expect(response.success).toBe(false)
+      expect(response.code).toBe('cancelled')
+      expect(
+        vi
+          .mocked(chrome.tabs.sendMessage)
+          .mock.calls.some((call) => (call[1] as ChromeMessage).action === 'cancel-csv-download')
+      ).toBe(true)
+    })
+
+    it('種類の完了ごとに進捗を返す', async () => {
+      await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(602))
+      let executeCount = 0
+      let releaseBlocked!: (response: DownloadResponse) => void
+      setTabsSendMessageImpl((_tabId, message, callback) => {
+        if (message.action === 'execute-csv-download-steps') {
+          executeCount += 1
+          if (executeCount === 3) {
+            releaseBlocked = callback as (response: DownloadResponse) => void
+            return
+          }
+          callback?.({ success: true })
+          return
+        }
+        callback?.({ success: true })
+      })
+
+      const executionId = 'popup-progress-1'
+      const pending = downloadRequestWithExecutionId(602, ['assetbalance', 'fundbalance'], executionId)
+      await vi.waitFor(() => expect(executeCount).toBeGreaterThanOrEqual(3))
+
+      const progress = (await sendRuntimeMessage(
+        { action: 'download-progress-request', payload: { executionId } },
+        {}
+      )) as { success: boolean; completed?: number; total?: number }
+      expect(progress).toMatchObject({ success: true, completed: 1, total: 2 })
+
+      releaseBlocked({ success: true })
+      const response = (await pending) as DownloadResponse
       expect(response.success).toBe(true)
     })
   })

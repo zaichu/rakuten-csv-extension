@@ -323,9 +323,31 @@ export interface CsvInterceptResultMessage extends ChromeMessage {
 }
 
 /**
+ * ポップアップからの取得中止メッセージ
+ */
+export interface CancelCsvDownloadMessage extends ChromeMessage {
+  readonly action: 'cancel-csv-download';
+  readonly payload: {
+    readonly executionId: string;
+  };
+}
+
+/**
+ * ポップアップからの進捗問い合わせメッセージ
+ */
+export interface DownloadProgressRequestMessage extends ChromeMessage {
+  readonly action: 'download-progress-request';
+  readonly payload: {
+    readonly executionId: string;
+  };
+}
+
+/**
  * バックグラウンドが受け取るメッセージ
  */
 export type BackgroundMessage =
   | PageReadyMessage
   | CsvDownloadMessage
-  | CsvInterceptResultMessage;
+  | CsvInterceptResultMessage
+  | CancelCsvDownloadMessage
+  | DownloadProgressRequestMessage;
