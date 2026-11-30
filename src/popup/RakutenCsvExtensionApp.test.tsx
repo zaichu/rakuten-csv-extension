@@ -1,5 +1,6 @@
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, within, act } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
+import { mockChrome } from '../tests/setup'
 import RakutenCsvExtensionApp from './RakutenCsvExtensionApp'
 
 // RakutenCsvExtensionApp は描画時に __APP_VERSION__ グローバルを参照する。
@@ -131,5 +132,38 @@ describe('RakutenCsvExtensionApp characterization', () => {
 
     const enabledButton = screen.getByRole('button', { name: /CSV ダウンロード \(1件\)/ })
     expect(enabledButton).not.toBeDisabled()
+  })
+})
+
+describe('RakutenCsvExtensionApp の中止', () => {
+  it('取得中に中止ボタンが出て進捗がn/m件目になる', async () => {
+    const mockTabsQuery = mockChrome.tabs.query as unknown as ReturnType<typeof vi.fn>
+    const mockSendMessage = mockChrome.runtime.sendMessage as unknown as ReturnType<typeof vi.fn>
+    mockTabsQuery.mockResolvedValue([{ id: 7, url: 'https://member.rakuten-sec.co.jp/app/' }])
+    let downloadResolve!: (value: unknown) => void
+    mockSendMessage.mockImplementation((message: { action?: string }) => {
+      if (message.action === 'download-csv-request') {
+        return new Promise((resolve) => {
+          downloadResolve = resolve
+        })
+      }
+      return Promise.resolve({ success: true })
+    })
+
+    render(<RakutenCsvExtensionApp />)
+    fireEvent.click(screen.getByRole('checkbox', { name: /配当金・分配金/ }))
+    fireEvent.click(screen.getByRole('button', { name: /CSV ダウンロード \(1件\)/ }))
+
+    expect(await screen.findByRole('button', { name: '中止' })).toBeInTheDocument()
+    expect((await screen.findAllByText(/1\/1件目/)).length).toBeGreaterThanOrEqual(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '中止' }))
+    const cancelCall = mockSendMessage.mock.calls.find((call) => call[0].action === 'cancel-csv-download')
+    expect(cancelCall).toBeDefined()
+
+    await act(async () => {
+      downloadResolve({ success: false, error: '取得を中止しました', code: 'cancelled' })
+    })
+    expect(await screen.findByText('取得を中止しました')).toBeInTheDocument()
   })
 })

@@ -27,7 +27,8 @@ const RakutenCsvExtensionApp: React.FC = () => {
   const {
     isDownloading,
     currentOperation,
-    downloadCsv
+    downloadCsv,
+    cancelDownload
   } = useCsvDownload();
 
   // 選択されたオプションの状態管理
@@ -235,6 +236,15 @@ const RakutenCsvExtensionApp: React.FC = () => {
           >
             {getDownloadButtonContent()}
           </button>
+          {isDownloading && (
+            <button
+              className="cta-active"
+              onClick={cancelDownload}
+              type="button"
+            >
+              中止
+            </button>
+          )}
         </div>
 
         {/* メッセージ表示 */}

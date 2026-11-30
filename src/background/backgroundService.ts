@@ -26,6 +26,7 @@ class RakutenCsvBackgroundService {
 
   private readonly rakutenTabs = new Set<number>();
   private activeTabId: number | undefined;
+  private readonly popupDownloads = new Map<string, { controller: AbortController; completed: number; total: number }>();
 
   private readonly downloadStepExecutor = new DownloadStepExecutor({
     hasRakutenTab: (tabId) => this.rakutenTabs.has(tabId),
@@ -170,6 +171,18 @@ class RakutenCsvBackgroundService {
           response = await this.handleCsvDownloadRequest(message);
           break;
 
+        case 'cancel-csv-download':
+          response = this.handlePopupCancel(
+            (message as unknown as { payload?: { executionId?: string } }).payload?.executionId
+          );
+          break;
+
+        case 'download-progress-request':
+          response = this.handlePopupProgress(
+            (message as unknown as { payload?: { executionId?: string } }).payload?.executionId
+          );
+          break;
+
         case 'csv-intercept-result':
           this.externalRequestHandler.resolveIntercept(
             (message as CsvInterceptResultMessage).payload
@@ -205,8 +218,54 @@ class RakutenCsvBackgroundService {
   /**
    * CSVダウンロードリクエスト処理
    */
-  private handleCsvDownloadRequest(message: CsvDownloadMessage): Promise<DownloadResponse> {
-    return this.downloadStepExecutor.executeDownloadRequest(message);
+  private async handleCsvDownloadRequest(message: CsvDownloadMessage): Promise<DownloadResponse> {
+    const executionId =
+      message.payload.executionId ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const controller = new AbortController();
+    this.popupDownloads.set(executionId, {
+      controller,
+      completed: 0,
+      total: message.payload.selectedOptions.length,
+    });
+    try {
+      return await this.downloadStepExecutor.executeDownloadRequest(
+        {
+          action: 'download-csv-request',
+          payload: { ...message.payload, executionId },
+        },
+        undefined,
+        controller.signal,
+        (completed, total) => {
+          const entry = this.popupDownloads.get(executionId);
+          if (entry) {
+            entry.completed = completed;
+            entry.total = total;
+          }
+        }
+      );
+    } finally {
+      this.popupDownloads.delete(executionId);
+    }
+  }
+
+  private handlePopupCancel(executionId: string | undefined): { success: boolean } {
+    if (executionId) {
+      this.popupDownloads.get(executionId)?.controller.abort();
+    }
+    return { success: true };
+  }
+
+  private handlePopupProgress(
+    executionId: string | undefined
+  ): { success: boolean; completed?: number; total?: number } {
+    if (!executionId) {
+      return { success: false };
+    }
+    const entry = this.popupDownloads.get(executionId);
+    if (!entry) {
+      return { success: false };
+    }
+    return { success: true, completed: entry.completed, total: entry.total };
   }
 
   /**
