@@ -1,5 +1,5 @@
 import { renderHook, act } from '@testing-library/react'
-import { vi, expect, describe, it } from 'vitest'
+import { vi, expect, describe, it, beforeEach } from 'vitest'
 import { mockChrome } from '../tests/setup'
 import { useCsvDownload } from './useCsvDownload'
 
@@ -93,5 +93,141 @@ describe('useCsvDownload', () => {
     } finally {
       logSpy.mockRestore()
     }
+  })
+
+  it('応答がなければ再読み込み案内の失敗になる', async () => {
+    mockTabsQuery.mockResolvedValue([rakutenTab])
+    mockSendMessage.mockResolvedValue(undefined)
+
+    const { result } = renderHook(() => useCsvDownload())
+
+    let response
+    await act(async () => {
+      response = await result.current.downloadCsv(new Set(['dividend'] as const))
+    })
+
+    expect(response).toMatchObject({ success: false })
+  })
+})
+
+describe('useCsvDownload エラー文言', () => {
+  beforeEach(() => {
+    mockTabsQuery.mockReset()
+    mockSendMessage.mockReset()
+    mockTabsQuery.mockResolvedValue([rakutenTab])
+  })
+
+  it('タブがなければ失敗する', async () => {
+    mockTabsQuery.mockResolvedValue([])
+
+    const { result } = renderHook(() => useCsvDownload())
+
+    let response
+    await act(async () => {
+      response = await result.current.downloadCsv(new Set(['dividend'] as const))
+    })
+
+    expect(String((response as unknown as { error?: string }).error)).toContain('見つかりません')
+  })
+
+  it('接続できないときは拡張機能の再読み込み案内になる', async () => {
+    mockSendMessage.mockRejectedValue(
+      new Error('Could not establish connection. Receiving end does not exist')
+    )
+
+    const { result } = renderHook(() => useCsvDownload())
+
+    let response
+    await act(async () => {
+      response = await result.current.downloadCsv(new Set(['dividend'] as const))
+    })
+
+    expect(response).toMatchObject({ success: false })
+    expect(String((response as unknown as { error?: string }).error)).toContain('再読み込み')
+  })
+
+  it('実行環境が無効化されたときは再読み込み案内になる', async () => {
+    mockSendMessage.mockRejectedValue(new Error('Extension context invalidated.'))
+
+    const { result } = renderHook(() => useCsvDownload())
+
+    let response
+    await act(async () => {
+      response = await result.current.downloadCsv(new Set(['dividend'] as const))
+    })
+
+    expect(String((response as unknown as { error?: string }).error)).toContain('再読み込み')
+  })
+
+  it('楽天証券の注意はそのまま返す', async () => {
+    mockSendMessage.mockRejectedValue(new Error('楽天証券のサイトで使用してください'))
+
+    const { result } = renderHook(() => useCsvDownload())
+
+    let response
+    await act(async () => {
+      response = await result.current.downloadCsv(new Set(['dividend'] as const))
+    })
+
+    expect(response).toMatchObject({
+      success: false,
+      error: '楽天証券のサイトで使用してください',
+    })
+  })
+
+  it('文字列の失敗はそのまま返す', async () => {
+    mockSendMessage.mockRejectedValue('ただの文字列エラー')
+
+    const { result } = renderHook(() => useCsvDownload())
+
+    let response
+    await act(async () => {
+      response = await result.current.downloadCsv(new Set(['dividend'] as const))
+    })
+
+    expect(response).toMatchObject({ success: false, error: 'ただの文字列エラー' })
+  })
+
+  it('想定外の失敗は予期しないエラーになる', async () => {
+    mockSendMessage.mockRejectedValue(new Error('boom'))
+
+    const { result } = renderHook(() => useCsvDownload())
+
+    let response
+    await act(async () => {
+      response = await result.current.downloadCsv(new Set(['dividend'] as const))
+    })
+
+    expect(String((response as unknown as { error?: string }).error)).toContain('予期しないエラー')
+  })
+
+  it('実行中の二重起動はすぐ断る', async () => {
+    let resolveQuery!: (tabs: typeof rakutenTab[]) => void
+    mockTabsQuery.mockImplementation(
+      () => new Promise<typeof rakutenTab[]>((resolve) => {
+        resolveQuery = resolve
+      })
+    )
+    mockSendMessage.mockResolvedValue({ success: true })
+
+    const { result } = renderHook(() => useCsvDownload())
+
+    let pending!: Promise<unknown>
+    await act(async () => {
+      pending = result.current.downloadCsv(new Set(['dividend'] as const))
+    })
+    expect(result.current.isDownloading).toBe(true)
+
+    let second
+    await act(async () => {
+      second = await result.current.downloadCsv(new Set(['dividend'] as const))
+    })
+    expect(second).toMatchObject({ success: false, error: 'ダウンロードが既に実行中です' })
+    expect(mockSendMessage).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveQuery([rakutenTab])
+      await pending
+    })
   })
 })

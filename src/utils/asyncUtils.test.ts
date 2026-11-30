@@ -97,6 +97,39 @@ describe('createOneShotWait', () => {
     expect(done).toHaveBeenCalledTimes(1);
     expect(onTimeout).not.toHaveBeenCalled();
   });
+
+  it('取り消したら上限時刻でも何も起きない', async () => {
+    const onTimeout = vi.fn();
+    const wait = createOneShotWait(1000, onTimeout);
+    const done = vi.fn();
+    wait.cancel();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it('上限後に完了させても何も起きない', async () => {
+    const onTimeout = vi.fn();
+    const wait = createOneShotWait(1000, onTimeout);
+    const done = vi.fn();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    wait.finish(done);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(done).not.toHaveBeenCalled();
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+  });
+
+  it('完了後に取り消しても一度だけ実行する', async () => {
+    const onTimeout = vi.fn();
+    const wait = createOneShotWait(1000, onTimeout);
+    const done = vi.fn();
+    wait.finish(done);
+    wait.cancel();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(onTimeout).not.toHaveBeenCalled();
+  });
 });
 
 describe('sendTabMessageWithTimeout', () => {

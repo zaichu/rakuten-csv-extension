@@ -28,6 +28,10 @@ describe('DomUtils', () => {
   }
 
   describe('isElementInteractable', () => {
+    it('要素がなければ偽を返す', () => {
+      expect(DomUtils.isElementInteractable(null as unknown as Element)).toBe(false)
+    })
+
     it('HTMLElementでない要素(SVGElement)はfalse', () => {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       document.body.appendChild(svg)
@@ -124,5 +128,163 @@ describe('DomUtils', () => {
       expect(console.warn).not.toHaveBeenCalled()
     })
   })
+
+  describe('safeClick の代替経路', () => {
+    it('発火が抑止された送信入力はフォーム送信に倒す', () => {
+      const form = document.createElement('form')
+      const input = document.createElement('input')
+      input.type = 'submit'
+      form.appendChild(input)
+      document.body.appendChild(form)
+      vi.spyOn(input, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(input, 'dispatchEvent').mockReturnValue(false)
+      const submitSpy = vi.spyOn(form, 'submit').mockImplementation(() => {})
+
+      expect(DomUtils.safeClick(input)).toBe(true)
+      expect(submitSpy).toHaveBeenCalledOnce()
+    })
+
+    it('発火が抑止されたチェックボックスは反転させる', () => {
+      const input = document.createElement('input')
+      input.type = 'checkbox'
+      document.body.appendChild(input)
+      vi.spyOn(input, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(input, 'dispatchEvent').mockReturnValue(false)
+
+      expect(DomUtils.safeClick(input)).toBe(true)
+      expect(input.checked).toBe(true)
+    })
+
+    it('発火が抑止された画像入力は登録済み処理を呼ぶ', () => {
+      const input = document.createElement('input')
+      input.type = 'image'
+      const handler = vi.fn()
+      input.onclick = handler
+      document.body.appendChild(input)
+      vi.spyOn(input, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(input, 'dispatchEvent').mockReturnValue(false)
+
+      expect(DomUtils.safeClick(input)).toBe(true)
+      expect(handler).toHaveBeenCalledOnce()
+    })
+
+    it('発火が抑止された送信ボタンはフォーム送信に倒す', () => {
+      const form = document.createElement('form')
+      const button = document.createElement('button')
+      button.type = 'submit'
+      form.appendChild(button)
+      document.body.appendChild(form)
+      vi.spyOn(button, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(button, 'dispatchEvent').mockReturnValue(false)
+      const submitSpy = vi.spyOn(form, 'submit').mockImplementation(() => {})
+
+      expect(DomUtils.safeClick(button)).toBe(true)
+      expect(submitSpy).toHaveBeenCalledOnce()
+    })
+
+    it('発火が抑止された通常ボタンは登録済み処理を呼ぶ', () => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      const handler = vi.fn()
+      button.onclick = handler
+      document.body.appendChild(button)
+      vi.spyOn(button, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(button, 'dispatchEvent').mockReturnValue(false)
+
+      expect(DomUtils.safeClick(button)).toBe(true)
+      expect(handler).toHaveBeenCalledOnce()
+    })
+
+    it('行き先のない送信入力は偽を返す', () => {
+      const input = document.createElement('input')
+      input.type = 'submit'
+      document.body.appendChild(input)
+      vi.spyOn(input, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(input, 'dispatchEvent').mockReturnValue(false)
+
+      expect(DomUtils.safeClick(input)).toBe(false)
+    })
+
+    it('登録処理のない画像入力は偽を返す', () => {
+      const input = document.createElement('input')
+      input.type = 'image'
+      document.body.appendChild(input)
+      vi.spyOn(input, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(input, 'dispatchEvent').mockReturnValue(false)
+
+      expect(DomUtils.safeClick(input)).toBe(false)
+    })
+
+    it('登録処理のない通常ボタンは偽を返す', () => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      document.body.appendChild(button)
+      vi.spyOn(button, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(button, 'dispatchEvent').mockReturnValue(false)
+
+      expect(DomUtils.safeClick(button)).toBe(false)
+    })
+
+    it('登録処理が投げても偽を返す', () => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.onclick = () => {
+        throw new Error('handler failed')
+      }
+      document.body.appendChild(button)
+      vi.spyOn(button, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(button, 'dispatchEvent').mockReturnValue(false)
+
+      expect(DomUtils.safeClick(button)).toBe(false)
+    })
+
+    it('入力の登録処理が投げても偽を返す', () => {
+      const input = document.createElement('input')
+      input.type = 'image'
+      input.onclick = () => {
+        throw new Error('handler failed')
+      }
+      document.body.appendChild(input)
+      vi.spyOn(input, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(input, 'dispatchEvent').mockReturnValue(false)
+
+      expect(DomUtils.safeClick(input)).toBe(false)
+    })
+
+    it('代替手段がなければ偽を返す', () => {
+      const div = document.createElement('div')
+      document.body.appendChild(div)
+      vi.spyOn(div, 'click').mockImplementation(() => {
+        throw new Error('click failed')
+      })
+      vi.spyOn(div, 'dispatchEvent').mockImplementation(() => {
+        throw new Error('dispatch failed')
+      })
+
+      expect(DomUtils.safeClick(div)).toBe(false)
+      expect(console.error).toHaveBeenCalled()
+    })
+  })
+
 
 })
