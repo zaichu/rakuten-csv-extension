@@ -636,4 +636,226 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
     disarm()
     expect(isArmed()).toBe(false)
   })
+
+  it('armedでないときは元のlocation動作になる', async () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    const realLocation = window.location
+    const originalAssign = vi.fn()
+    const originalReplace = vi.fn()
+    let currentHref = 'https://example.com/page'
+    const fakeLocation = {
+      origin: 'https://example.com',
+      assign: originalAssign,
+      replace: originalReplace,
+      get href(): string {
+        return currentHref
+      },
+      set href(value: string) {
+        currentHref = value
+      },
+    }
+    Object.defineProperty(window, 'location', {
+      value: fakeLocation,
+      writable: true,
+      configurable: true,
+    })
+
+    try {
+      arm('nonce-location-cold')
+      disarm()
+      fakeLocation.assign('https://example.com/csv')
+      fakeLocation.replace('https://example.com/csv')
+      fakeLocation.href = 'https://example.com/changed'
+      await flush()
+      await flush()
+
+      expect(originalAssign).toHaveBeenCalledWith('https://example.com/csv')
+      expect(originalReplace).toHaveBeenCalledWith('https://example.com/csv')
+      expect(currentHref).toBe('https://example.com/changed')
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      disarm()
+      Object.defineProperty(window, 'location', {
+        value: realLocation,
+        writable: true,
+        configurable: true,
+      })
+    }
+  })
+
+  it('フォーム外のsubmitは横取りしない', async () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+
+    arm('nonce-non-form-submit')
+    document.body.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flush()
+    await flush()
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(isArmed()).toBe(true)
+    disarm()
+  })
+
+  it('壊れたactionでも失敗の結果を返す', async () => {
+    const fetchSpy = vi.fn().mockRejectedValue(new TypeError('fetch failed'))
+    vi.stubGlobal('fetch', fetchSpy)
+
+    arm('nonce-bad-action')
+    const messages: unknown[] = []
+    const listener = (event: MessageEvent): void => { messages.push(event.data) }
+    window.addEventListener('message', listener)
+
+    try {
+      const form = document.createElement('form')
+      form.method = 'POST'
+      form.setAttribute('action', 'http://exa mple.com/csv')
+      document.body.appendChild(form)
+      form.submit()
+      await flush()
+      await flush()
+
+      const result = messages.find((m) => (m as { type?: string }).type === 'rakuten-csv-intercept:result') as
+        | { ok?: boolean; error?: string }
+        | undefined
+      expect(result?.ok).toBe(false)
+      expect(isArmed()).toBe(false)
+    } finally {
+      window.removeEventListener('message', listener)
+      disarm()
+    }
+  })
+
+  it('location.assign で横取りする', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(new ArrayBuffer(2), { status: 200, headers: { 'content-type': 'text/csv' } })
+    )
+    vi.stubGlobal('fetch', fetchSpy)
+    const realLocation = window.location
+    let currentHref = 'https://example.com/page'
+    const fakeLocation = {
+      origin: 'https://example.com',
+      assign: vi.fn(),
+      replace: vi.fn(),
+      get href(): string {
+        return currentHref
+      },
+      set href(value: string) {
+        currentHref = value
+      },
+    }
+    Object.defineProperty(window, 'location', {
+      value: fakeLocation,
+      writable: true,
+      configurable: true,
+    })
+
+    try {
+      arm('nonce-location-assign')
+      fakeLocation.assign('https://example.com/csv')
+      await flush()
+      await flush()
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      expect(String(fetchSpy.mock.calls[0][0])).toBe('https://example.com/csv')
+      expect(fetchSpy.mock.calls[0][1].method).toBe('GET')
+      expect(isArmed()).toBe(false)
+    } finally {
+      disarm()
+      Object.defineProperty(window, 'location', {
+        value: realLocation,
+        writable: true,
+        configurable: true,
+      })
+    }
+  })
+
+  it('location.replace で横取りする', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(new ArrayBuffer(2), { status: 200, headers: { 'content-type': 'text/csv' } })
+    )
+    vi.stubGlobal('fetch', fetchSpy)
+    const realLocation = window.location
+    let currentHref = 'https://example.com/page'
+    const fakeLocation = {
+      origin: 'https://example.com',
+      assign: vi.fn(),
+      replace: vi.fn(),
+      get href(): string {
+        return currentHref
+      },
+      set href(value: string) {
+        currentHref = value
+      },
+    }
+    Object.defineProperty(window, 'location', {
+      value: fakeLocation,
+      writable: true,
+      configurable: true,
+    })
+
+    try {
+      arm('nonce-location-replace')
+      fakeLocation.replace('https://example.com/csv')
+      await flush()
+      await flush()
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      expect(String(fetchSpy.mock.calls[0][0])).toBe('https://example.com/csv')
+      expect(fetchSpy.mock.calls[0][1].method).toBe('GET')
+      expect(isArmed()).toBe(false)
+    } finally {
+      disarm()
+      Object.defineProperty(window, 'location', {
+        value: realLocation,
+        writable: true,
+        configurable: true,
+      })
+    }
+  })
+
+  it('location.href への代入で横取りする', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(new ArrayBuffer(2), { status: 200, headers: { 'content-type': 'text/csv' } })
+    )
+    vi.stubGlobal('fetch', fetchSpy)
+    const realLocation = window.location
+    let currentHref = 'https://example.com/page'
+    const fakeLocation = {
+      origin: 'https://example.com',
+      assign: vi.fn(),
+      replace: vi.fn(),
+      get href(): string {
+        return currentHref
+      },
+      set href(value: string) {
+        currentHref = value
+      },
+    }
+    Object.defineProperty(window, 'location', {
+      value: fakeLocation,
+      writable: true,
+      configurable: true,
+    })
+
+    try {
+      arm('nonce-location-href')
+      fakeLocation.href = 'https://example.com/csv'
+      await flush()
+      await flush()
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      expect(String(fetchSpy.mock.calls[0][0])).toBe('https://example.com/csv')
+      expect(fetchSpy.mock.calls[0][1].method).toBe('GET')
+      expect(isArmed()).toBe(false)
+    } finally {
+      disarm()
+      Object.defineProperty(window, 'location', {
+        value: realLocation,
+        writable: true,
+        configurable: true,
+      })
+    }
+  })
 })
