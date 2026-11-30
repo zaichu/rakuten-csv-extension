@@ -46,7 +46,7 @@ export const Message = ({
           <button
             type="button"
             className="msg-close"
-            aria-label="Close"
+            aria-label="閉じる"
             onClick={onClose}
           >×</button>
         )}

@@ -23,4 +23,9 @@ describe('Message', () => {
     rerender(<Message type="error" content="失敗しました" />)
     expect(screen.queryByRole('button')).toBeNull()
   })
+
+  it('閉じるボタンは日本語のアクセシブル名で取得できる', () => {
+    render(<Message type="error" content="失敗しました" onClose={() => {}} />)
+    expect(screen.getByRole('button', { name: '閉じる' })).toBeInTheDocument()
+  })
 })
