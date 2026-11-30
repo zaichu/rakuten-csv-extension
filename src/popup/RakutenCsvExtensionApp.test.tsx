@@ -207,7 +207,7 @@ describe('RakutenCsvExtensionApp ダウンロード実行', () => {
     selectDividend()
     clickDownload()
 
-    expect(await screen.findByText('取得に失敗しました')).toBeInTheDocument()
+    expect(await screen.findByText('取得に失敗しました。もう一度お試しください。')).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: /配当金・分配金/ })).toBeChecked()
   })
 
@@ -217,7 +217,7 @@ describe('RakutenCsvExtensionApp ダウンロード実行', () => {
     selectDividend()
     clickDownload()
 
-    expect(await screen.findByText('予期しないエラー: boom')).toBeInTheDocument()
+    expect(await screen.findByText(/予期しないエラーが発生しました.*boom/)).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: /配当金・分配金/ })).toBeChecked()
   })
 

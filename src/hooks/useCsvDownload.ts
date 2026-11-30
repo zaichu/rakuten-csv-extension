@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef } from 'react';
 import type { DownloadResponse, CsvDownloadType, CsvDownloadMessage } from '../types';
-import { RakutenUtils } from '../utils';
+import { RakutenUtils, toActionableErrorMessage } from '../utils';
 
 function isDownloadResponse(value: unknown): value is DownloadResponse {
   if (typeof value !== 'object' || value === null) return false;
@@ -92,27 +92,29 @@ export const useCsvDownload = () => {
       return rawResponse;
     }
 
-    return { success: false, error: '不正なレスポンス形式です' };
+    return { success: false, error: toActionableErrorMessage('不正なレスポンス形式です'), code: 'background-no-response' };
   };
 
   /**
    * ダウンロードエラーの処理
    */
   const handleDownloadError = (error: unknown): DownloadResponse => {
-    let errorMessage = 'エラーが発生しました。';
+    let errorMessage = toActionableErrorMessage();
 
     if (error instanceof Error) {
       if (error.message.includes('Could not establish connection')) {
-        errorMessage = 'バックグラウンドサービスとの接続に失敗しました。拡張機能を再読み込みしてください。';
+        errorMessage = toActionableErrorMessage(error.message);
       } else if (error.message.includes('Extension context invalidated')) {
-        errorMessage = '拡張機能を再読み込みしてください。';
+        errorMessage = toActionableErrorMessage(error.message);
       } else if (error.message.includes('楽天証券')) {
-        errorMessage = error.message;
+        errorMessage = toActionableErrorMessage(error.message);
       } else {
-        errorMessage = `予期しないエラー: ${error.message}`;
+        errorMessage = error.message.includes('予期しないエラー')
+          ? toActionableErrorMessage(error.message)
+          : toActionableErrorMessage('予期しないエラー: ' + error.message);
       }
     } else if (typeof error === 'string') {
-      errorMessage = error;
+      errorMessage = toActionableErrorMessage(error);
     }
 
     return {
@@ -168,7 +170,7 @@ export const useCsvDownload = () => {
     selectedOptions: Set<CsvDownloadType>
   ): Promise<DownloadResponse> => {
     if (state.isDownloading) {
-      return { success: false, error: 'ダウンロードが既に実行中です' };
+      return { success: false, error: toActionableErrorMessage('ダウンロードが既に実行中です'), code: 'already-running' };
     }
 
     const executionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -192,6 +194,13 @@ export const useCsvDownload = () => {
       const response = await sendDownloadRequest(selectedOptions, activeTab.id, executionId);
 
       console.log('バックグラウンドサービスからの応答:', response);
+      if (!response.success) {
+        return {
+          success: false,
+          error: toActionableErrorMessage(response.error, response.code),
+          code: response.code
+        };
+      }
       return response;
 
     } catch (error) {

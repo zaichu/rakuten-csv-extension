@@ -19,7 +19,7 @@ import {
   CSV_INTERCEPT_DISARM_TYPE,
   CSV_INTERCEPT_RESULT_TYPE,
 } from '../types/extension';
-import { RakutenUtils, DomUtils, sleep, decodeCsvBytes } from '../utils';
+import { RakutenUtils, DomUtils, sleep, decodeCsvBytes, toActionableErrorCode } from '../utils';
 
 /**
  * 楽天証券 CSV拡張機能のコンテンツスクリプト
@@ -328,7 +328,7 @@ class RakutenCsvExtension {
           this.interceptListeners.delete(n);
         }
         window.postMessage({ type: CSV_INTERCEPT_DISARM_TYPE, nonce: n }, '*');
-        resolve({ success: false, error: '横取りなし / method=不明 / status=なし / contentType=不明' });
+        resolve({ success: false, error: '横取りなし / method=不明 / status=なし / contentType=不明', code: 'intercept-missing' });
       }, 5000);
 
       const ackListener = (event: MessageEvent): void => {
@@ -395,7 +395,8 @@ class RakutenCsvExtension {
       return {
         success: false,
         error: '楽天証券のサイトではありません',
-        step: downloadSteps[0]
+        step: downloadSteps[0],
+        code: 'not-rakuten-tab'
       };
     }
 
@@ -416,10 +417,12 @@ class RakutenCsvExtension {
         }
       } catch (error) {
         console.error(`ステップ ${step} 実行エラー:`, error);
+        const raw = error instanceof Error ? error.message : `ステップ ${step} の実行に失敗しました`;
         return {
           success: false,
-          error: error instanceof Error ? error.message : `ステップ ${step} の実行に失敗しました`,
-          step
+          error: raw,
+          step,
+          code: toActionableErrorCode(raw)
         };
       }
     }
@@ -448,7 +451,8 @@ class RakutenCsvExtension {
       return {
         success: false,
         error: `未対応のダウンロードステップです: ${step}`,
-        step
+        step,
+        code: 'unsupported'
       };
     }
 
@@ -496,7 +500,7 @@ class RakutenCsvExtension {
     const receivedAt = Date.now();
 
     if (!selector) {
-      return { success: false, error: `${actionName}のセレクターが指定されていません` };
+      return { success: false, error: `${actionName}のセレクターが指定されていません`, code: 'unsupported' };
     }
 
     const element = options?.requireInteractable
@@ -621,7 +625,8 @@ class RakutenCsvExtension {
     if (!element) {
       return { 
         success: false, 
-        error: `${actionName}の要素が見つかりません` 
+        error: `${actionName}の要素が見つかりません`,
+        code: 'element-timeout'
       };
     }
 
@@ -635,7 +640,8 @@ class RakutenCsvExtension {
     } else {
       return { 
         success: false, 
-        error: `${actionName}のクリックに失敗しました` 
+        error: `${actionName}のクリックに失敗しました`,
+        code: 'step-timeout'
       };
     }
   }

@@ -166,27 +166,27 @@ describe('rakutenContentScript ステップ実行', () => {
   describe('セレクター未指定時のエラーメッセージ', () => {
     it('navigate-to-page', async () => {
       const res = await singleStep('navigate-to-page', {})
-      expect(res).toEqual({ success: false, error: 'ページ遷移のセレクターが指定されていません', step: 'navigate-to-page' })
+      expect(res).toEqual({ success: false, error: 'ページ遷移のセレクターが指定されていません', code: 'unsupported', step: 'navigate-to-page' })
     })
 
     it('select-tab', async () => {
       const res = await singleStep('select-tab', {})
-      expect(res).toEqual({ success: false, error: 'タブ選択のセレクターが指定されていません', step: 'select-tab' })
+      expect(res).toEqual({ success: false, error: 'タブ選択のセレクターが指定されていません', code: 'unsupported', step: 'select-tab' })
     })
 
     it('select-period', async () => {
       const res = await singleStep('select-period', {})
-      expect(res).toEqual({ success: false, error: '期間選択のセレクターが指定されていません', step: 'select-period' })
+      expect(res).toEqual({ success: false, error: '期間選択のセレクターが指定されていません', code: 'unsupported', step: 'select-period' })
     })
 
     it('display-data', async () => {
       const res = await singleStep('display-data', {})
-      expect(res).toEqual({ success: false, error: 'データ表示のセレクターが指定されていません', step: 'display-data' })
+      expect(res).toEqual({ success: false, error: 'データ表示のセレクターが指定されていません', code: 'unsupported', step: 'display-data' })
     })
 
     it('download-csv', async () => {
       const res = await singleStep('download-csv', {})
-      expect(res).toEqual({ success: false, error: 'CSVダウンロードのセレクターが指定されていません', step: 'download-csv' })
+      expect(res).toEqual({ success: false, error: 'CSVダウンロードのセレクターが指定されていません', code: 'unsupported', step: 'download-csv' })
     })
   })
 
@@ -244,7 +244,7 @@ describe('rakutenContentScript ステップ実行', () => {
       document.body.appendChild(el)
       vi.spyOn(DomUtils, 'safeClick').mockReturnValue(false)
       const res = await singleStep('navigate-to-page', { menuLink: '#menu-link' })
-      expect(res).toEqual({ success: false, error: 'ページ遷移のクリックに失敗しました', step: 'navigate-to-page' })
+      expect(res).toEqual({ success: false, error: 'ページ遷移のクリックに失敗しました', code: 'step-timeout', step: 'navigate-to-page' })
     })
 
     it('download-csv はクリックが失敗しても応答を失敗にしない', async () => {
@@ -390,6 +390,7 @@ describe('rakutenContentScript ステップ実行', () => {
       expect(res).toEqual({
         success: false,
         error: '期間選択のセレクターが指定されていません',
+        code: 'unsupported',
         step: 'select-period',
       })
     })
@@ -422,6 +423,7 @@ describe('rakutenContentScript ステップ実行', () => {
       expect(res).toEqual({
         success: false,
         error: '未対応のダウンロードステップです: unknown-step',
+        code: 'unsupported',
         step: 'unknown-step',
       })
     })
@@ -432,6 +434,7 @@ describe('rakutenContentScript ステップ実行', () => {
       expect(res).toEqual({
         success: false,
         error: '楽天証券のサイトではありません',
+        code: 'not-rakuten-tab',
         step: 'navigate-to-page',
       })
     })
