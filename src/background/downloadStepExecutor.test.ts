@@ -503,6 +503,60 @@ describe('待ちの短縮とステップごとの計測', () => {
   })
 })
 
+describe('取得の進捗報告', () => {
+  beforeEach(() => {
+    silenceConsole()
+  })
+
+  afterEach(() => {
+    resetTestDoubles()
+  })
+
+  it('開始時と種類ごとに完了数を報告する', async () => {
+    const executor = createExecutor()
+    setTabsSendMessageImpl((_tabId, _message, callback) => callback?.({ success: true }))
+    const reported: Array<[number, number]> = []
+    const response = await executor.executeDownloadRequest(
+      {
+        action: 'download-csv-request',
+        payload: { selectedOptions: ['assetbalance', 'fundbalance'], tabId: TAB_ID },
+      },
+      undefined,
+      undefined,
+      (completed, total) => reported.push([completed, total])
+    )
+    expect(response.success).toBe(true)
+    expect(reported).toEqual([[0, 2], [1, 2], [2, 2]])
+  })
+
+  it('失敗時は中断した種類まで報告する', async () => {
+    const executor = createExecutor()
+    let downloadAttempts = 0
+    setTabsSendMessageImpl((_tabId, message, callback) => {
+      if (sentSteps(message).includes('download-csv')) {
+        downloadAttempts += 1
+        if (downloadAttempts > 1) {
+          callback?.({ success: false, error: 'CSV取得に失敗しました', step: 'download-csv' })
+          return
+        }
+      }
+      callback?.({ success: true })
+    })
+    const reported: Array<[number, number]> = []
+    const response = await executor.executeDownloadRequest(
+      {
+        action: 'download-csv-request',
+        payload: { selectedOptions: ['assetbalance', 'fundbalance'], tabId: TAB_ID },
+      },
+      undefined,
+      undefined,
+      (completed, total) => reported.push([completed, total])
+    )
+    expect(response.success).toBe(false)
+    expect(reported).toEqual([[0, 2], [1, 2]])
+  })
+})
+
 describe('取得キャンセル', () => {
   beforeEach(() => {
     silenceConsole()

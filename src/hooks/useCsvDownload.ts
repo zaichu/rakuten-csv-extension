@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import type { DownloadResponse, CsvDownloadType, CsvDownloadMessage } from '../types';
 import { RakutenUtils, toActionableErrorMessage } from '../utils';
 
@@ -33,6 +33,7 @@ export const useCsvDownload = () => {
   const [state, setState] = useState<CsvDownloadState>({
     isDownloading: false
   });
+  const executionIdRef = useRef<string | undefined>(undefined);
 
   /**
    * ダウンロード状態の更新
@@ -69,14 +70,16 @@ export const useCsvDownload = () => {
    * ダウンロードリクエストの送信
    */
   const sendDownloadRequest = async (
-    selectedOptions: Set<CsvDownloadType>, 
-    tabId: number
+    selectedOptions: Set<CsvDownloadType>,
+    tabId: number,
+    executionId: string
   ): Promise<DownloadResponse> => {
     const message: CsvDownloadMessage = {
       action: 'download-csv-request',
       payload: {
         selectedOptions: Array.from(selectedOptions),
-        tabId
+        tabId,
+        executionId
       }
     };
     const rawResponse: unknown = await chrome.runtime.sendMessage(message);
@@ -121,6 +124,46 @@ export const useCsvDownload = () => {
   };
 
   /**
+   * 進捗の問い合わせを開始する
+   */
+  const startProgressPolling = useCallback((executionId: string) => {
+    const timer = window.setInterval(() => {
+      void chrome.runtime
+        .sendMessage({ action: 'download-progress-request', payload: { executionId } })
+        .then((raw: unknown) => {
+          if (typeof raw !== 'object' || raw === null) {
+            return;
+          }
+          const { completed, total: reportedTotal } = raw as {
+            completed?: unknown;
+            total?: unknown;
+          };
+          if (typeof completed !== 'number' || typeof reportedTotal !== 'number') {
+            return;
+          }
+          const current = Math.min(completed + 1, reportedTotal);
+          updateState({ currentOperation: `${current}/${reportedTotal}件目 取得中...` });
+        })
+        .catch(() => undefined);
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [updateState]);
+
+  /**
+   * 取得の中止をバックグラウンドへ伝える
+   */
+  const cancelDownload = useCallback(() => {
+    const executionId = executionIdRef.current;
+    if (!executionId) {
+      return;
+    }
+    updateState({ currentOperation: '中止中...' });
+    void chrome.runtime
+      .sendMessage({ action: 'cancel-csv-download', payload: { executionId } })
+      .catch(() => undefined);
+  }, [updateState]);
+
+  /**
    * CSVダウンロードの実行
    */
   const downloadCsv = useCallback(async (
@@ -130,24 +173,25 @@ export const useCsvDownload = () => {
       return { success: false, error: toActionableErrorMessage('ダウンロードが既に実行中です'), code: 'already-running' };
     }
 
-    updateState({ 
-      isDownloading: true, 
-      currentOperation: 'ダウンロード準備中...' 
+    const executionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    executionIdRef.current = executionId;
+    const total = selectedOptions.size;
+
+    updateState({
+      isDownloading: true,
+      currentOperation: total > 0 ? `1/${total}件目 取得中...` : 'ダウンロード準備中...'
     });
 
     console.log(`CSVダウンロード開始: ${Array.from(selectedOptions).join(', ')}`);
 
+    const stopPolling = total > 0 ? startProgressPolling(executionId) : undefined;
+
     try {
-      // アクティブなタブを取得
       const activeTab = await getActiveTab();
-      
-      // 楽天証券のサイトかどうかチェック
+
       validateRakutenSite(activeTab.url);
 
-      updateState({ currentOperation: 'バックグラウンドサービスと通信中...' });
-
-      // バックグラウンドサービスにダウンロードリクエストを送信
-      const response = await sendDownloadRequest(selectedOptions, activeTab.id);
+      const response = await sendDownloadRequest(selectedOptions, activeTab.id, executionId);
 
       console.log('バックグラウンドサービスからの応答:', response);
       if (!response.success) {
@@ -163,16 +207,19 @@ export const useCsvDownload = () => {
       console.error(`CSVダウンロードエラー:`, error);
       return handleDownloadError(error);
     } finally {
-      updateState({ 
-        isDownloading: false, 
-        currentOperation: undefined 
+      stopPolling?.();
+      executionIdRef.current = undefined;
+      updateState({
+        isDownloading: false,
+        currentOperation: undefined
       });
     }
-  }, [state.isDownloading, updateState]);
+  }, [state.isDownloading, updateState, startProgressPolling]);
 
   return {
     isDownloading: state.isDownloading,
     currentOperation: state.currentOperation,
-    downloadCsv
+    downloadCsv,
+    cancelDownload
   };
 };

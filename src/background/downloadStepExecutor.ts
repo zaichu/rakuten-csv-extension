@@ -107,7 +107,8 @@ export class DownloadStepExecutor {
   async executeDownloadRequest(
     message: CsvDownloadMessage,
     reportStep?: StepTimingReporter,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onProgress?: (completed: number, total: number) => void
   ): Promise<DownloadResponse> {
     const { selectedOptions, tabId, interceptNonce } = message.payload;
     const executionId = message.payload.executionId ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -158,6 +159,8 @@ export class DownloadStepExecutor {
       }
 
       // ダウンロード処理を順次実行
+      onProgress?.(0, selectedOptions.length);
+      let completed = 0;
       for (const downloadType of selectedOptions) {
         const result = await this.processCsvDownload(
           targetTabId,
@@ -171,6 +174,8 @@ export class DownloadStepExecutor {
         if (!result.success) {
           return result;
         }
+        completed += 1;
+        onProgress?.(completed, selectedOptions.length);
       }
 
       return {

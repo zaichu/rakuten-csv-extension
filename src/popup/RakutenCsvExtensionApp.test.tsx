@@ -135,6 +135,39 @@ describe('RakutenCsvExtensionApp characterization', () => {
   })
 })
 
+describe('RakutenCsvExtensionApp の中止', () => {
+  it('取得中に中止ボタンが出て進捗がn/m件目になる', async () => {
+    const mockTabsQuery = mockChrome.tabs.query as unknown as ReturnType<typeof vi.fn>
+    const mockSendMessage = mockChrome.runtime.sendMessage as unknown as ReturnType<typeof vi.fn>
+    mockTabsQuery.mockResolvedValue([{ id: 7, url: 'https://member.rakuten-sec.co.jp/app/' }])
+    let downloadResolve!: (value: unknown) => void
+    mockSendMessage.mockImplementation((message: { action?: string }) => {
+      if (message.action === 'download-csv-request') {
+        return new Promise((resolve) => {
+          downloadResolve = resolve
+        })
+      }
+      return Promise.resolve({ success: true })
+    })
+
+    render(<RakutenCsvExtensionApp />)
+    fireEvent.click(screen.getByRole('checkbox', { name: /配当金・分配金/ }))
+    fireEvent.click(screen.getByRole('button', { name: /CSV ダウンロード \(1件\)/ }))
+
+    expect(await screen.findByRole('button', { name: '中止' })).toBeInTheDocument()
+    expect((await screen.findAllByText(/1\/1件目/)).length).toBeGreaterThanOrEqual(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '中止' }))
+    const cancelCall = mockSendMessage.mock.calls.find((call) => call[0].action === 'cancel-csv-download')
+    expect(cancelCall).toBeDefined()
+
+    await act(async () => {
+      downloadResolve({ success: false, error: '取得を中止しました', code: 'cancelled' })
+    })
+    expect(await screen.findByText('取得を中止しました')).toBeInTheDocument()
+  })
+})
+
 describe('RakutenCsvExtensionApp ダウンロード実行', () => {
   const mockTabsQuery = mockChrome.tabs.query as unknown as ReturnType<typeof vi.fn>
   const mockSendMessage = mockChrome.runtime.sendMessage as unknown as ReturnType<typeof vi.fn>
@@ -200,7 +233,7 @@ describe('RakutenCsvExtensionApp ダウンロード実行', () => {
     selectDividend()
     clickDownload()
 
-    expect(await screen.findAllByText('バックグラウンドサービスと通信中...')).not.toHaveLength(0)
+    expect(await screen.findAllByText(/1\/1件目/)).not.toHaveLength(0)
 
     await act(async () => {
       resolveSend({ success: true, message: '完了' })

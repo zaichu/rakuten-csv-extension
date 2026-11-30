@@ -559,7 +559,53 @@ describe('rakutenContentScript ステップ実行', () => {
     })
   })
 
-  describe('CSV 横取りの arm タイミング', () => {
+  describe('CSV 横取りの arm 待ち', () => {
+    it('確認が返らなければ上限で横取りなしにする', async () => {
+      vi.useFakeTimers()
+      try {
+        const pending = sendMessage({
+          action: 'arm-csv-intercept',
+          payload: { nonce: 'n-timeout' },
+        } as unknown as ChromeMessage)
+        const result = await vi.advanceTimersByTimeAsync(5000).then(() => pending)
+        expect(result).toMatchObject({ success: false })
+        expect((result as DownloadResponse).error).toContain('横取りなし')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('確認待ちの中止で横取りをやめて中止にする', async () => {
+      vi.useFakeTimers()
+      try {
+        const csv = document.createElement('button')
+        csv.id = 'csv-abort'
+        document.body.appendChild(csv)
+        vi.spyOn(csv, 'getBoundingClientRect').mockReturnValue({
+          width: 10, height: 10, top: 0, left: 0, bottom: 10, right: 10, x: 0, y: 0, toJSON: () => ({})
+        } as DOMRect)
+
+        const pending = sendMessage({
+          action: 'execute-csv-download-steps',
+          payload: {
+            downloadSteps: ['download-csv'],
+            selectors: { csvButton: '#csv-abort' },
+            interceptNonce: 'n-abort',
+            executionId: 'arm-cancel-1',
+          },
+        } as unknown as ChromeMessage)
+        await vi.advanceTimersByTimeAsync(0)
+        await sendMessage({
+          action: 'cancel-csv-download',
+          payload: { executionId: 'arm-cancel-1' },
+        } as unknown as ChromeMessage)
+        const result = await pending
+        expect(result).toMatchObject({ success: false, code: 'cancelled' })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('download-csv の直前だけ arm し navigate では arm しない', async () => {
       const armed: string[] = []
       const armListener = (event: MessageEvent): void => {
