@@ -127,7 +127,7 @@ describe('useCsvDownload エラー文言', () => {
       response = await result.current.downloadCsv(new Set(['dividend'] as const))
     })
 
-    expect(String((response as { error?: string }).error)).toContain('見つかりません')
+    expect(String((response as unknown as { error?: string }).error)).toContain('見つかりません')
   })
 
   it('接続できないときは拡張機能の再読み込み案内になる', async () => {
@@ -143,7 +143,7 @@ describe('useCsvDownload エラー文言', () => {
     })
 
     expect(response).toMatchObject({ success: false })
-    expect(String((response as { error?: string }).error)).toContain('再読み込み')
+    expect(String((response as unknown as { error?: string }).error)).toContain('再読み込み')
   })
 
   it('実行環境が無効化されたときは再読み込み案内になる', async () => {
@@ -156,7 +156,7 @@ describe('useCsvDownload エラー文言', () => {
       response = await result.current.downloadCsv(new Set(['dividend'] as const))
     })
 
-    expect(String((response as { error?: string }).error)).toContain('再読み込み')
+    expect(String((response as unknown as { error?: string }).error)).toContain('再読み込み')
   })
 
   it('楽天証券の注意はそのまま返す', async () => {
@@ -198,7 +198,7 @@ describe('useCsvDownload エラー文言', () => {
       response = await result.current.downloadCsv(new Set(['dividend'] as const))
     })
 
-    expect(String((response as { error?: string }).error)).toContain('予期しないエラー')
+    expect(String((response as unknown as { error?: string }).error)).toContain('予期しないエラー')
   })
 
   it('実行中の二重起動はすぐ断る', async () => {
