@@ -1,7 +1,7 @@
-import { render, screen, fireEvent, within, act } from '@testing-library/react'
-import { describe, it, expect, vi } from 'vitest'
-import { mockChrome } from '../tests/setup'
+import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import RakutenCsvExtensionApp from './RakutenCsvExtensionApp'
+import { mockChrome } from '../tests/setup'
 
 // RakutenCsvExtensionApp は描画時に __APP_VERSION__ グローバルを参照する。
 // vitest.config.ts には define が無いためテスト側でスタブする。
@@ -165,5 +165,116 @@ describe('RakutenCsvExtensionApp の中止', () => {
       downloadResolve({ success: false, error: '取得を中止しました', code: 'cancelled' })
     })
     expect(await screen.findByText('取得を中止しました')).toBeInTheDocument()
+  })
+})
+
+describe('RakutenCsvExtensionApp ダウンロード実行', () => {
+  const mockTabsQuery = mockChrome.tabs.query as unknown as ReturnType<typeof vi.fn>
+  const mockSendMessage = mockChrome.runtime.sendMessage as unknown as ReturnType<typeof vi.fn>
+  const mockTabsCreate = mockChrome.tabs.create as unknown as ReturnType<typeof vi.fn>
+  const rakutenTab = { id: 1, url: 'https://member.rakuten-sec.co.jp/app/' }
+
+  beforeEach(() => {
+    mockTabsQuery.mockReset()
+    mockSendMessage.mockReset()
+    mockTabsCreate.mockReset()
+    mockTabsQuery.mockResolvedValue([rakutenTab])
+  })
+
+  function selectDividend(): void {
+    fireEvent.click(screen.getByRole('checkbox', { name: /配当金・分配金/ }))
+  }
+
+  function clickDownload(): void {
+    fireEvent.click(screen.getByRole('button', { name: /CSV ダウンロード \(1件\)/ }))
+  }
+
+  it('成功すると選択が消えて完了表示になる', async () => {
+    mockSendMessage.mockResolvedValue({ success: true, message: '完了' })
+    render(<RakutenCsvExtensionApp />)
+    selectDividend()
+    clickDownload()
+
+    expect(await screen.findByText('完了')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox', { name: /配当金・分配金/ })).not.toBeChecked()
+    })
+  })
+
+  it('失敗すると選択を残して失敗表示になる', async () => {
+    mockSendMessage.mockResolvedValue({ success: false, error: '取得に失敗しました' })
+    render(<RakutenCsvExtensionApp />)
+    selectDividend()
+    clickDownload()
+
+    expect(await screen.findByText('取得に失敗しました')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /配当金・分配金/ })).toBeChecked()
+  })
+
+  it('通信例外は予期しないエラー表示になる', async () => {
+    mockSendMessage.mockRejectedValue(new Error('boom'))
+    render(<RakutenCsvExtensionApp />)
+    selectDividend()
+    clickDownload()
+
+    expect(await screen.findByText('予期しないエラー: boom')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /配当金・分配金/ })).toBeChecked()
+  })
+
+  it('実行中は進捗が出て終わると完了表示になる', async () => {
+    let resolveSend!: (value: unknown) => void
+    mockSendMessage.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSend = resolve
+        })
+    )
+    render(<RakutenCsvExtensionApp />)
+    selectDividend()
+    clickDownload()
+
+    expect(await screen.findAllByText(/1\/1件目/)).not.toHaveLength(0)
+
+    await act(async () => {
+      resolveSend({ success: true, message: '完了' })
+    })
+    expect(await screen.findByText('完了')).toBeInTheDocument()
+  })
+
+  it('楽天証券を開く操作でトップページを開く', () => {
+    render(<RakutenCsvExtensionApp />)
+    fireEvent.click(screen.getByRole('link', { name: /楽天証券を開く/ }))
+    expect(mockTabsCreate).toHaveBeenCalledWith({ url: 'https://www.rakuten-sec.co.jp' })
+  })
+
+  it('証券Webを開く操作で証券Webを開く', () => {
+    mockTabsCreate.mockResolvedValue({ id: 2 })
+    render(<RakutenCsvExtensionApp />)
+    fireEvent.click(screen.getByRole('link', { name: /証券Webを開く/ }))
+    expect(mockTabsCreate).toHaveBeenCalledWith({ url: 'https://shoken-webapp.pages.dev' })
+  })
+
+  it('証券Webを開けないときは記録して落ちない', async () => {
+    mockTabsCreate.mockRejectedValue(new Error('denied'))
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      render(<RakutenCsvExtensionApp />)
+      fireEvent.click(screen.getByRole('link', { name: /証券Webを開く/ }))
+
+      await waitFor(() => {
+        expect(errorSpy).toHaveBeenCalledWith(
+          '証券Webページを開く際にエラーが発生しました:',
+          expect.any(Error)
+        )
+      })
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('キーボード操作でもリンクを開く', () => {
+    render(<RakutenCsvExtensionApp />)
+    fireEvent.keyDown(screen.getByRole('link', { name: /楽天証券を開く/ }), { key: 'Enter' })
+    expect(mockTabsCreate).toHaveBeenCalledWith({ url: 'https://www.rakuten-sec.co.jp' })
   })
 })
