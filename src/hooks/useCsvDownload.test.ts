@@ -256,7 +256,7 @@ describe('useCsvDownload エラー文言', () => {
 
     expect(response).toMatchObject({
       success: false,
-      error: '楽天証券のサイトで使用してください',
+      error: '楽天証券のサイトで使用してください。楽天証券のタブを開いてからもう一度お試しください。',
     })
   })
 
@@ -270,7 +270,7 @@ describe('useCsvDownload エラー文言', () => {
       response = await result.current.downloadCsv(new Set(['dividend'] as const))
     })
 
-    expect(response).toMatchObject({ success: false, error: 'ただの文字列エラー' })
+    expect(response).toMatchObject({ success: false, error: 'ただの文字列エラー。もう一度お試しください。' })
   })
 
   it('想定外の失敗は予期しないエラーになる', async () => {
@@ -307,7 +307,7 @@ describe('useCsvDownload エラー文言', () => {
     await act(async () => {
       second = await result.current.downloadCsv(new Set(['dividend'] as const))
     })
-    expect(second).toMatchObject({ success: false, error: 'ダウンロードが既に実行中です' })
+    expect(second).toMatchObject({ success: false, error: 'ダウンロードが既に実行中です。しばらく待ってからもう一度お試しください。' })
     expect(mockSendMessage).not.toHaveBeenCalled()
 
     await act(async () => {

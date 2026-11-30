@@ -495,7 +495,7 @@ describe('externalRequestHandler', () => {
       expect(executed).toEqual(['dividend', 'assetbalance'])
       expect(result.failures[0]).toMatchObject({
         kind: 'dividend',
-        reason: '横取りなし / method=不明 / status=なし / contentType=不明',
+        reason: 'CSVの取得に失敗しました。楽天証券のタブを開いたまま、もう一度お試しください。',
       })
       expect(result.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
     })
@@ -906,8 +906,8 @@ describe('externalRequestHandler', () => {
       const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
       expect(executed).toEqual([])
       expect(result.failures).toEqual([
-        { kind: 'assetbalance', reason: 'ログインが完了しませんでした' },
-        { kind: 'dividend', reason: 'ログインが完了しませんでした' },
+        { kind: 'assetbalance', reason: '楽天証券にログインしてから、もう一度お試しください。', code: 'login-required' },
+        { kind: 'dividend', reason: '楽天証券にログインしてから、もう一度お試しください。', code: 'login-required' },
       ])
     })
 
@@ -1065,7 +1065,7 @@ describe('externalRequestHandler', () => {
       const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
       expect(result.csvs).toEqual([])
       expect(result.failures).toHaveLength(1)
-      expect(result.failures[0]?.reason).toContain('anchor')
+      expect(result.failures[0]?.reason).toContain('もう一度お試しください')
     })
 
     it('横取り経路は準備にタイムアウト以上かかっても横取り結果を受け取る', async () => {
@@ -1116,7 +1116,7 @@ describe('externalRequestHandler', () => {
 
       const first = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
       expect(first.csvs).toEqual([])
-      expect(first.failures[0]?.reason).toBe('横取りなし / method=不明 / status=なし / contentType=不明')
+      expect(first.failures[0]?.reason).toBe('CSVの取得に失敗しました。楽天証券のタブを開いたまま、もう一度お試しください。')
 
       const { port: port2, posted: posted2, listeners: listeners2 } = createPort(ALLOWED_ORIGIN)
       handler.handleConnection(port2)

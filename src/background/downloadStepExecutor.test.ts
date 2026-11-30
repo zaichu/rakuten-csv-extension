@@ -193,7 +193,7 @@ describe('遷移直後の古いページの応答', () => {
     await vi.advanceTimersByTimeAsync(1000)
     const response = await pending
     expect(response.success).toBe(false)
-    expect(response.error).toContain('コンテンツスクリプトとの通信に失敗')
+    expect(response.error).toContain('もう一度お試しください')
     expect(executed).toEqual(['navigate-to-page'])
     await vi.advanceTimersByTimeAsync(30000)
     expect(executed).toEqual(['navigate-to-page'])
@@ -748,7 +748,7 @@ describe('コンテンツスクリプト不在時の再読み込み処理', () =
 
       expect(response.success).toBe(false)
       expect(response.code).toBe('content-script-missing')
-      expect(response.error).toContain('楽天証券のタブを再読み込みしてください')
+      expect(response.error).toContain('楽天証券のタブを再読み込みしてから、もう一度お試しください')
       expect(connectionCheckCount).toBe(2) // 初回 + 再読み込み後
       expect(reloadCount.current).toBe(1)
     } finally {
@@ -847,8 +847,9 @@ describe('コンテンツスクリプト不在時の再読み込み処理', () =
     const response = await pending
 
     expect(response.success).toBe(false)
-    expect(response.error).toContain('message port closed before a response was received')
-    expect(response.code).toBeUndefined()
+    expect(response.error).toContain('データ表示')
+    expect(response.error).toContain('もう一度お試しください')
+    expect(response.code).toBe('connection-failed')
     expect(attempts).toBe(1)
   })
 
@@ -881,7 +882,7 @@ describe('コンテンツスクリプト不在時の再読み込み処理', () =
 
     expect(response.success).toBe(false)
     expect(response.code).toBe('content-script-missing')
-    expect(response.error).toContain('Receiving end does not exist')
+    expect(response.error).toContain('再読み込みしてから、もう一度お試しください')
     expect(downloadAttempts).toBe(elementState === '要素あり' ? 300 : 1)
     const attemptsAtDeadline = downloadAttempts
     await vi.advanceTimersByTimeAsync(30000)

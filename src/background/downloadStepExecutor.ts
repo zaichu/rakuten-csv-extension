@@ -8,8 +8,8 @@ import type {
   CsvDownloadType,
   CsvDownloadStep
 } from '../types';
-import { isPageTransitionStep } from '../types';
-import { RakutenUtils, withTimeout, sleep, waitForTabComplete, sendTabMessageWithTimeout } from '../utils';
+import { isPageTransitionStep, CSV_DOWNLOAD_STEP_DEFINITIONS } from '../types';
+import { RakutenUtils, withTimeout, sleep, waitForTabComplete, sendTabMessageWithTimeout, toActionableErrorMessage, toActionableErrorCode } from '../utils';
 
 /** コンテンツスクリプト不在エラーの判定用 */
 const CONTENT_SCRIPT_MISSING_ERRORS = [
@@ -133,7 +133,11 @@ export class DownloadStepExecutor {
 
       // 楽天証券タブの確認
       if (!this.tabState.hasRakutenTab(targetTabId)) {
-        throw new Error('楽天証券のタブではありません');
+        return {
+          success: false,
+          error: toActionableErrorMessage('楽天証券のタブではありません'),
+          code: 'not-rakuten-tab'
+        };
       }
 
       // コンテンツスクリプトへの疎通確認
@@ -148,7 +152,7 @@ export class DownloadStepExecutor {
         if (!reconnected) {
           return {
             success: false,
-            error: '楽天証券のタブを再読み込みしてください',
+            error: '楽天証券のタブを再読み込みしてから、もう一度お試しください。',
             code: 'content-script-missing'
           };
         }
@@ -184,9 +188,11 @@ export class DownloadStepExecutor {
         return { success: false, error: '取得を中止しました', code: 'cancelled' };
       }
       this.logError('CSVダウンロードリクエスト処理エラー:', error);
+      const raw = error instanceof Error ? error.message : '予期しないエラーが発生しました';
       return {
         success: false,
-        error: error instanceof Error ? error.message : '予期しないエラーが発生しました'
+        error: toActionableErrorMessage(raw),
+        code: toActionableErrorCode(raw)
       };
     } finally {
       signal?.removeEventListener('abort', cancelExecution);
@@ -209,7 +215,8 @@ export class DownloadStepExecutor {
     if (!config) {
       return {
         success: false,
-        error: `未対応のダウンロードタイプです: ${downloadType}`
+        error: toActionableErrorMessage(`未対応のダウンロードタイプです: ${downloadType}`),
+        code: 'unsupported'
       };
     }
 
@@ -280,10 +287,12 @@ export class DownloadStepExecutor {
 
       if (!result.success) {
         const failedStep = result.step ?? steps[steps.length - 1];
+        const actionName = CSV_DOWNLOAD_STEP_DEFINITIONS[failedStep]?.actionName ?? failedStep;
+        const hint = toActionableErrorMessage(result.error, result.code);
         return {
           success: false,
-          error: `${description}の${failedStep}ステップで失敗: ${result.error}`,
-          code: result.code
+          error: `${description}の${actionName}ステップで失敗しました。${hint}`,
+          code: result.code ?? toActionableErrorCode(result.error)
         };
       }
 
@@ -325,7 +334,8 @@ export class DownloadStepExecutor {
             response: undeliveredResult ?? {
               success: false,
               error: `ステップ ${steps[0]} の要素待ちがタイムアウトしました（${this.stepTimeout}ms）`,
-              step: steps[0]
+              step: steps[0],
+              code: 'element-timeout'
             }
           };
         }
@@ -351,10 +361,12 @@ export class DownloadStepExecutor {
         return { response: result };
       } catch (error) {
         this.throwIfAborted(signal);
+        const raw = error instanceof Error ? error.message : 'ステップ実行中にエラーが発生しました';
         return {
           response: {
             success: false,
-            error: error instanceof Error ? error.message : 'ステップ実行中にエラーが発生しました'
+            error: raw,
+            code: toActionableErrorCode(raw)
           }
         };
       }
@@ -543,14 +555,15 @@ export class DownloadStepExecutor {
             success: false,
             error: `コンテンツスクリプトとの通信に失敗: ${errorMessage}`,
             communicationFailed: true,
-            code: isContentScriptMissingError(errorMessage) ? 'content-script-missing' : undefined
+            code: isContentScriptMissingError(errorMessage) ? 'content-script-missing' : 'connection-failed'
           });
           return;
         }
         resolve(response || {
           success: false,
           error: 'レスポンスがありません',
-          communicationFailed: true
+          communicationFailed: true,
+          code: 'connection-failed'
         });
       });
     });
