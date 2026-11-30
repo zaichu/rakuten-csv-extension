@@ -20,4 +20,4 @@ npm run test:e2e      # ビルド + Playwright E2E
 
 ## CI
 
-`.github/workflows/ci.yml` が `lint → tsc --noEmit → vitest → build → playwright test` を実行する。
+`.github/workflows/ci.yml` が `lint`・`typecheck`・`unit`・`e2e(ビルド+Playwright)` を並列実行し、集約ジョブ `Build and Test` で合否をまとめる。

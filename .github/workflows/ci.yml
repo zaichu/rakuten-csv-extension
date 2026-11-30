@@ -98,3 +98,11 @@ jobs:
       - run: npx playwright install --with-deps chromium
 
       - run: npx playwright test
+
+  build:
+    name: Build and Test
+    runs-on: ubuntu-latest
+    needs: [lint, typecheck, unit, e2e]
+
+    steps:
+      - run: echo "All CI jobs passed"
