@@ -172,14 +172,14 @@ describe('backgroundService characterization', () => {
   describe('download-csv-request の一連の流れ', () => {
     it('対象タブが rakutenTabs に無い場合はエラーになる', async () => {
       const response = await downloadRequest(9999, ['dividend'])
-      expect(response).toEqual({ success: false, error: '楽天証券のタブではありません' })
+      expect(response).toEqual({ success: false, error: '楽天証券のサイトで使用してください。楽天証券のタブを開いてからもう一度お試しください。', code: 'not-rakuten-tab' })
       expect(chrome.tabs.sendMessage).not.toHaveBeenCalled()
     })
 
     it('tabId 未指定かつアクティブタブが無い場合はエラーになる', async () => {
       vi.mocked(chrome.tabs.query).mockResolvedValueOnce([])
       const response = await downloadRequest(undefined, ['dividend'])
-      expect(response).toEqual({ success: false, error: 'ターゲットタブが見つかりません' })
+      expect(response).toEqual({ success: false, error: '楽天証券のタブが見つかりませんでした。楽天証券のタブを開いたまま、もう一度お試しください。', code: 'target-tab-missing' })
     })
 
     it('未対応のダウンロードタイプはエラーになる', async () => {
@@ -187,7 +187,8 @@ describe('backgroundService characterization', () => {
       const response = await downloadRequest(111, ['unknown-type' as CsvDownloadType])
       expect(response).toEqual({
         success: false,
-        error: '未対応のダウンロードタイプです: unknown-type',
+        error: '拡張機能を再読み込みしてから、もう一度お試しください。直らない場合は拡張機能の更新を確認してください。',
+        code: 'unsupported',
       })
     })
 
@@ -231,8 +232,8 @@ describe('backgroundService characterization', () => {
 
       const response = (await downloadRequest(113, ['dividend'])) as DownloadResponse
       expect(response.success).toBe(false)
-      expect(response.error).toContain('display-data')
-      expect(response.error).toContain('表示ステップ失敗(stub)')
+      expect(response.error).toContain('データ表示')
+      expect(response.error).toContain('もう一度お試しください')
     })
 
     it('途中のステップ群が失敗した場合は失敗ステップ名を引き継いで返す', async () => {
@@ -248,8 +249,8 @@ describe('backgroundService characterization', () => {
 
       const response = (await downloadRequest(114, ['dividend'])) as DownloadResponse
       expect(response.success).toBe(false)
-      expect(response.error).toContain('select-period')
-      expect(response.error).toContain('期間選択失敗(stub)')
+      expect(response.error).toContain('期間選択')
+      expect(response.error).toContain('もう一度お試しください')
     })
 
     it('contentが確定させたステップ失敗は送り直さずエラーになる', async () => {

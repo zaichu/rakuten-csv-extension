@@ -19,7 +19,7 @@ import type {
   LoginStateResponse,
 } from '../types';
 import { CSV_DOWNLOAD_CONFIGS } from '../config/csvDownloadConfigs';
-import { RakutenUtils, sleep, waitForTabComplete, sendTabMessageWithTimeout, isHtmlResponse } from '../utils';
+import { RakutenUtils, sleep, waitForTabComplete, sendTabMessageWithTimeout, isHtmlResponse, toActionableErrorMessage } from '../utils';
 import type { DownloadStepExecutor, StepTimingReporter } from './downloadStepExecutor';
 
 export interface ExternalRequestHandlerConfig {
@@ -455,7 +455,7 @@ export class ExternalRequestHandler {
       return {
         type: 'result',
         csvs,
-        failures: [...session.kinds].map((kind) => ({ kind, reason: '楽天証券のタブを開けませんでした' })),
+        failures: [...session.kinds].map((kind) => ({ kind, reason: toActionableErrorMessage('楽天証券のタブを開けませんでした'), code: 'tab-open-failed' })),
         timings,
       };
     }
@@ -471,7 +471,7 @@ export class ExternalRequestHandler {
       return {
         type: 'result',
         csvs,
-        failures: [...session.kinds].map((kind) => ({ kind, reason: 'ログインが完了しませんでした' })),
+        failures: [...session.kinds].map((kind) => ({ kind, reason: toActionableErrorMessage('ログインが完了しませんでした'), code: 'login-required' })),
         timings,
       };
     }
@@ -557,7 +557,8 @@ export class ExternalRequestHandler {
       }
       return {
         success: false,
-        reason: '横取りなし / method=不明 / status=なし / contentType=不明',
+        reason: toActionableErrorMessage('横取りなし / method=不明 / status=なし / contentType=不明'),
+        code: 'intercept-missing',
         stepTimings,
       };
     }
@@ -566,7 +567,8 @@ export class ExternalRequestHandler {
       this.cancelIntercept(tabId, nonce);
       return {
         success: false,
-        reason: this.getSafeInterceptReason(stepResult),
+        reason: toActionableErrorMessage(stepResult.error, stepResult.code),
+        code: stepResult.code,
         stepTimings,
       };
     }
@@ -582,10 +584,10 @@ export class ExternalRequestHandler {
     }
     if (!intercepted || !intercepted.success || !intercepted.content) {
       this.cancelIntercept(tabId, nonce);
-      const reason =
+      const raw =
         intercepted?.error ??
         '横取りなし / method=不明 / status=なし / contentType=不明';
-      return { success: false, reason, stepTimings };
+      return { success: false, reason: toActionableErrorMessage(raw), code: 'intercept-missing', stepTimings };
     }
 
     const content = intercepted.content;
@@ -593,7 +595,8 @@ export class ExternalRequestHandler {
       this.cancelIntercept(tabId, nonce);
       return {
         success: false,
-        reason: `${intercepted.requestType ?? '横取りなし'} / method=${intercepted.method ?? '不明'} / status=${intercepted.status ?? 'なし'} / contentType=${intercepted.contentType ?? '不明'}`,
+        reason: toActionableErrorMessage('横取りなし / method=不明 / status=なし / contentType=不明'),
+        code: 'intercept-missing',
         stepTimings,
       };
     }
@@ -608,13 +611,6 @@ export class ExternalRequestHandler {
       },
       stepTimings,
     };
-  }
-
-  private getSafeInterceptReason(result: DownloadResponse): string {
-    const reason = result.error ?? '';
-    return reason.includes(' / method=') && reason.includes(' / status=')
-      ? reason
-      : '横取りなし / method=不明 / status=なし / contentType=不明';
   }
 
   private interceptResolvers = new Map<
