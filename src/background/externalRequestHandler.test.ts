@@ -1233,6 +1233,34 @@ describe('externalRequestHandler', () => {
       expect(reason).not.toContain('secret')
       expect(reason).not.toContain('http')
     })
+
+    it('横取り終了時にタブへ解除を通知する', async () => {
+      const { handler, runner } = createHandler({}, { interceptTimeoutMs: 20 })
+      vi.spyOn(runner, 'executeDownloadRequest').mockResolvedValue({ success: true, message: 'ok' })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      const disarmed: string[] = []
+
+      vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
+        const message = args[1] as { action?: string; payload?: { nonce?: string } }
+        const callback = args[2] as ((response?: unknown) => void) | undefined
+        if (message.action === 'check-login-state') {
+          callback?.({ success: true, loggedIn: true })
+          return
+        }
+        if (message.action === 'disarm-csv-intercept') {
+          disarmed.push(message.payload?.nonce ?? '')
+        }
+        callback?.({ success: true })
+      }) as never)
+
+      handler.handleConnection(port)
+      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      expect(result.failures).toHaveLength(1)
+      expect(disarmed).toHaveLength(1)
+      expect(disarmed[0]).not.toBe('')
+    })
   })
 
   })
