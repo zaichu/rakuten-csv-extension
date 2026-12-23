@@ -27,6 +27,13 @@ const RAKUTEN_URL = 'https://www.rakuten-sec.co.jp/web/dividend/'
 const ALLOWED_PATTERNS = ['https://shoken-webapp.pages.dev/*']
 const TARGET_TAB_ID = 42
 const CSV_CONTENT = '銘柄コード,数量\n'
+const headers: Record<CsvDownloadType, string> = {
+  assetbalance: '■特定口座\n\n銘柄コード,銘柄名,保有数量［株］\n',
+  fundbalance: '投資信託種別,口座区分,ファンド,保有数量[口]\n',
+  dividend: '入金日,商品,口座,銘柄\n',
+  domesticstock: '約定日,受渡日,銘柄コード,口座\n',
+  mutualfund: '約定日,受渡日,ファンド名,口座\n',
+}
 
 type PostedMessage = FetchLatestCsvProgress | FetchLatestCsvResult | ExternalErrorResponse
 
@@ -93,7 +100,7 @@ function createHandler(
         handler.resolveIntercept({
           nonce,
           ok: true,
-          content: CSV_CONTENT,
+          content: responses[kind]?.content ?? headers[kind],
           contentType: 'text/csv',
           status: 200,
           requestType: 'anchor',
@@ -199,7 +206,7 @@ function mockBlockingDownload(
         handler.resolveIntercept({
           nonce,
           ok: true,
-          content: CSV_CONTENT,
+          content: headers[kind],
           contentType: 'text/csv',
           status: 200,
           requestType: 'anchor',
@@ -323,6 +330,7 @@ describe('externalRequestHandler', () => {
       listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
 
       await waitForMessage(posted, isResult)
+      expect(chrome.tabs.query).toHaveBeenCalledWith({ url: 'https://*.rakuten-sec.co.jp/*' })
       await waitUntil(() => vi.mocked(chrome.windows.update).mock.calls.length === 2)
       expect(chrome.tabs.update).toHaveBeenCalledWith(TARGET_TAB_ID, { active: true })
       expect(chrome.windows.update).toHaveBeenNthCalledWith(1, 3, { focused: true })
@@ -394,16 +402,42 @@ describe('externalRequestHandler', () => {
       expect(result.failures).toEqual([])
     })
 
-    it('取得したCSVの本文と取得時刻を返す', async () => {
-      const { handler } = createHandler()
+    it.each([
+      ['assetbalance', headers.dividend],
+      ['fundbalance', headers.assetbalance],
+      ['dividend', CSV_CONTENT],
+      ['domesticstock', headers.mutualfund],
+      ['mutualfund', headers.domesticstock],
+      ['assetbalance', '{"error":"failed"}'],
+      ['assetbalance', 'コード,名称\n'],
+      ['assetbalance', '"注記,銘柄コード,数量,見本"\n'],
+      ['assetbalance', '銘柄コード,数量,約定日,受渡日\n'],
+      ['assetbalance', headers.domesticstock + CSV_CONTENT],
+    ] as const)('%s の依頼に別種または判別不能な本文が届いたら返さない (%s)', async (kind, content) => {
+      const { handler } = createHandler({ [kind]: { success: true, content } })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: [kind] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      expect(result.csvs).toEqual([])
+      expect(result.failures).toMatchObject([{ kind }])
+    })
+
+    it.each([
+      ['assetbalance', CSV_CONTENT],
+      ['assetbalance', '\uFEFF"銘柄コード","数量","取得単価"\r\n'],
+      ['dividend', '配当金・分配金・利金一覧\r\n"入金日(受渡日)","商品","口座","銘柄コード","銘柄"'],
+    ] as const)('%s の見出しだけでも元の本文と取得時刻を返す', async (kind, content) => {
+      const { handler } = createHandler({ [kind]: { success: true, content } })
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
       handler.handleConnection(port)
-      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      listeners[0]?.({ type: 'fetchLatestCsv', kinds: [kind] })
 
       const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
       expect(result.csvs).toHaveLength(1)
-      expect(result.csvs[0].content).toBe(CSV_CONTENT)
+      expect(result.csvs[0].content).toBe(content)
       expect(new Date(result.csvs[0].fetchedAt).toISOString()).toBe(result.csvs[0].fetchedAt)
     })
 
@@ -943,7 +977,7 @@ describe('externalRequestHandler', () => {
 
       const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
       expect(result.csvs).toHaveLength(1)
-      expect(result.csvs[0].content).toBe(CSV_CONTENT)
+      expect(result.csvs[0].content).toBe(headers.assetbalance)
       expect(result.failures).toEqual([])
       expect(executed).toEqual(['assetbalance'])
       expect(chrome.runtime.getPlatformInfo).not.toHaveBeenCalled()

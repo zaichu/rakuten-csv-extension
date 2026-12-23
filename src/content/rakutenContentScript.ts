@@ -40,7 +40,6 @@ class RakutenCsvExtension {
   private static readonly passkeyLoginButtonSelector = 'button#login-passkey';
   private readonly interceptListeners = new Map<string, (event: MessageEvent) => void>();
   private readonly downloadControllers = new Map<string, AbortController>();
-  private readonly scheduledClicks = new Map<string, number>();
 
   private constructor() {
     this.initialize();
@@ -129,13 +128,6 @@ class RakutenCsvExtension {
 
       case 'cancel-csv-download':
         this.downloadControllers.get(message.payload.executionId)?.abort();
-        {
-          const timer = this.scheduledClicks.get(message.payload.executionId);
-          if (timer !== undefined) {
-            window.clearTimeout(timer);
-            this.scheduledClicks.delete(message.payload.executionId);
-          }
-        }
         return { success: true, message: 'cancelled' };
 
       case 'check-csv-download-step':
@@ -389,7 +381,7 @@ class RakutenCsvExtension {
     receivedAt: number = Date.now(),
     signal?: AbortSignal
   ): Promise<DownloadResponse> {
-    const { downloadSteps, selectors, interceptNonce, executionId } = message.payload;
+    const { downloadSteps, selectors, interceptNonce } = message.payload;
 
     console.log(`CSVダウンロードステップ群実行: ${downloadSteps.join(', ')}`);
 
@@ -408,7 +400,7 @@ class RakutenCsvExtension {
     for (const step of downloadSteps) {
       try {
         this.throwIfAborted(signal);
-        const result = await this.executeDownloadStep(step, selectors, interceptNonce, signal, executionId);
+        const result = await this.executeDownloadStep(step, selectors, interceptNonce, signal);
         console.log(`ステップ ${step} 完了:`, result);
 
         if (result.contentTimings) {
@@ -446,8 +438,7 @@ class RakutenCsvExtension {
     step: CsvDownloadStep,
     selectors: CsvSelectors,
     interceptNonce?: string,
-    signal?: AbortSignal,
-    executionId?: string
+    signal?: AbortSignal
   ): Promise<DownloadResponse> {
     const definition: CsvDownloadStepDefinition | undefined = CSV_DOWNLOAD_STEP_DEFINITIONS[step];
     if (!definition) {
@@ -466,85 +457,27 @@ class RakutenCsvExtension {
       }
     }
 
-    if (step === 'download-csv') {
-      return this.runClickStep(selectors[definition.selectorKey], definition.actionName, {
-        requireInteractable: definition.requireInteractable,
-        clickAfterResponse: true,
-        signal,
-        executionId,
-      });
-    }
-
-    return this.runClickStep(
-      selectors[definition.selectorKey],
-      definition.actionName,
-      definition.requireInteractable ? { requireInteractable: true, signal, executionId } : { signal, executionId }
-    );
-  }
-
-  /**
-   * クリック系ステップの汎用実行
-   * navigate-to-page/select-tab/select-period/display-data/download-csv は
-   * 「セレクター未指定チェック→要素検索→安全なクリック」の同一処理のため1つに統合。
-   * display-data/download-csv のみ操作可能要素を必須とする。
-   */
-  private async runClickStep(
-    selector: string | undefined,
-    actionName: string,
-    options?: {
-      requireInteractable?: boolean;
-      beforeClick?: () => Promise<void>;
-      clickAfterResponse?: boolean;
-      signal?: AbortSignal;
-      executionId?: string;
-    }
-  ): Promise<DownloadResponse> {
-    // content script がメッセージを受け取った時刻（service worker 側で送信からの時間を計算する）
-    const receivedAt = Date.now();
-
+    const { selectorKey, actionName, requireInteractable } = definition;
+    const selector = selectors[selectorKey];
     if (!selector) {
       return { success: false, error: `${actionName}のセレクターが指定されていません`, code: 'unsupported' };
     }
 
-    const element = options?.requireInteractable
-      ? await this.findElement(selector, this.elementTimeout, true, options?.signal)
-      : await this.findElement(selector, this.elementTimeout, false, options?.signal);
-    this.throwIfAborted(options?.signal);
+    const startedAt = Date.now();
+    const element = await this.findElement(selector, this.elementTimeout, requireInteractable, signal);
+    this.throwIfAborted(signal);
 
-    const buttonFoundAt = Date.now();
-
-    if (options?.beforeClick) {
-      await options.beforeClick();
+    if (step !== 'download-csv') {
+      return this.clickElementSafely(element, actionName, selector);
     }
-
-    if (options?.clickAfterResponse) {
-      const buttonFoundDurationMs = Math.max(0, buttonFoundAt - receivedAt);
-      // クリックでページが破棄されると sendResponse が届かなくなるため、応答の後にクリックする。
-      const timer = window.setTimeout(() => {
-        if (options.executionId) {
-          this.scheduledClicks.delete(options.executionId);
-        }
-        if (options.signal?.aborted) {
-          return;
-        }
-        const result = this.clickElementSafely(element, actionName, selector);
-        if (!result.success) {
-          console.warn(result.error);
-        }
-      }, 0);
-      if (options.executionId) {
-        this.scheduledClicks.set(options.executionId, timer);
-      }
-
-      return {
-        success: true,
-        message: `${actionName}のクリックを開始しました`,
-        receivedAt,
-        contentTimings: [{ phase: 'button-found', durationMs: buttonFoundDurationMs }],
-      };
+    if (!element.isConnected || !DomUtils.isElementInteractable(element)) {
+      return { success: false, error: `${actionName}の要素が見つかりません`, code: 'element-timeout' };
     }
-
-    return this.clickElementSafely(element, actionName, selector);
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    return {
+      ...this.clickElementSafely(element, actionName, selector),
+      contentTimings: [{ phase: 'button-found', durationMs }],
+    };
   }
 
   /**

@@ -272,7 +272,7 @@ class RakutenCsvBackgroundService {
    * 既存の楽天証券タブを検索
    */
   private findExistingRakutenTabs(): void {
-    chrome.tabs.query({ url: '*://*.rakuten-sec.co.jp/*' }, (tabs) => {
+    chrome.tabs.query({ url: RakutenUtils.TAB_URL_PATTERN }, (tabs) => {
       tabs.forEach(tab => {
         if (tab.id) {
           this.addRakutenTab(tab.id);

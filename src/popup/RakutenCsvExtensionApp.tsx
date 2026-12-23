@@ -103,7 +103,7 @@ const RakutenCsvExtensionApp: React.FC = () => {
       const result = await downloadCsv(selectedOptions);
 
       if (result.success) {
-        showSuccess(result.message || 'CSVダウンロードが完了しました');
+        showSuccess('保存を開始しました');
         setSelectedOptions(new Set());
       } else {
         showError(result.error || 'ダウンロードに失敗しました');

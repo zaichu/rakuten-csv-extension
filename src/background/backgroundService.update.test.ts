@@ -120,7 +120,7 @@ function senderWithTab(tabId: number): chrome.runtime.MessageSender {
     startupListener()
 
     expect(chrome.tabs.query).toHaveBeenCalledWith(
-      { url: '*://*.rakuten-sec.co.jp/*' },
+      { url: 'https://*.rakuten-sec.co.jp/*' },
       expect.any(Function)
     )
     expect(Array.from(getService().getState().rakutenTabs)).toContain(704)

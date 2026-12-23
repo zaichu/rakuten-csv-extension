@@ -33,8 +33,21 @@ describe('RakutenUtils.isRakutenSecurities', () => {
     expect(RakutenUtils.isRakutenSecurities('https://member.rakuten-sec.co.jp/app/')).toBe(true)
   })
 
-  it('楽天証券以外のURLなら偽を返す', () => {
-    expect(RakutenUtils.isRakutenSecurities('https://example.com/')).toBe(false)
+  it('HTTPSの親ドメインと複数階層のサブドメインを受け付ける', () => {
+    expect(RakutenUtils.isRakutenSecurities('https://rakuten-sec.co.jp/')).toBe(true)
+    expect(RakutenUtils.isRakutenSecurities('https://login.member.rakuten-sec.co.jp/')).toBe(true)
+  })
+
+  it.each([
+    'https://example.com/',
+    'https://example.com/?q=https://rakuten-sec.co.jp',
+    'https://rakuten-sec.co.jp.example.com/',
+    'https://notrakuten-sec.co.jp/',
+    'https://rakuten-sec.co.jp@example.com/',
+    'http://www.rakuten-sec.co.jp/',
+    'rakuten-sec.co.jp',
+  ])('対象外のURLを拒否する (%s)', (url) => {
+    expect(RakutenUtils.isRakutenSecurities(url)).toBe(false)
   })
 
   it('判定できない値でも偽を返して例外を投げない', () => {

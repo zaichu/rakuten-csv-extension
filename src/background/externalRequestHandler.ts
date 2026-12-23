@@ -39,6 +39,24 @@ export interface ExternalRequestHandlerConfig {
   readonly interceptTimeoutMs?: number;
 }
 
+function matchesCsvKind(content: string, kind: CsvDownloadType): boolean {
+  const body = content.trimStart();
+  if (body.startsWith('{') || body.startsWith('[')) return false;
+
+  // 証券Webと同じく、集計や表題が先にある形式では先頭10行から見出しを探す。
+  for (const line of body.split(/\r?\n/, 10)) {
+    const fields = line.match(/"(?:[^"]|"")*"|[^",]+/g) ?? [];
+    const columns = fields.map(field => field.replace(/^"(.*)"$/, '$1').trim());
+    const matches = Object.values(CSV_DOWNLOAD_CONFIGS).filter(config =>
+      config.headers.some(header => header.every(column => columns.includes(column)))
+    );
+    if (matches.length > 0) {
+      return matches.length === 1 && matches[0] === CSV_DOWNLOAD_CONFIGS[kind];
+    }
+  }
+  return false;
+}
+
 /** 中止を画面へ伝える文言 */
 const FETCH_CANCELLED_MESSAGE = '取得を中止しました';
 
@@ -545,7 +563,7 @@ export class ExternalRequestHandler {
       }
 
       const content = intercepted.content;
-      if (isHtmlResponse(content, intercepted.contentType)) {
+      if (isHtmlResponse(content, intercepted.contentType) || !matchesCsvKind(content, kind)) {
         return {
           success: false,
           reason: toActionableErrorMessage('横取りなし / method=不明 / status=なし / contentType=不明'),
@@ -703,7 +721,7 @@ export class ExternalRequestHandler {
   }
 
   private async findRakutenTab(): Promise<chrome.tabs.Tab | undefined> {
-    const tabs = await chrome.tabs.query({ url: '*://*.rakuten-sec.co.jp/*' });
+    const tabs = await chrome.tabs.query({ url: RakutenUtils.TAB_URL_PATTERN });
     const tab = tabs.find((candidate) => candidate.active) ?? tabs[0];
     return tab;
   }
