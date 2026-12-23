@@ -5,18 +5,18 @@ import type { CsvDownloadConfig, CsvSelectors } from '../types/extension';
  *
  * 将来セレクターが分岐したら呼び出し側でオーバーライドする
  */
-const realGainLossBaseSelectors: CsvSelectors = {
+const realGainLossBaseSelectors = {
   menuLink: "a[onclick*='ass_real_gain_loss.do'], a[data-ratid='mem_pc_mymenu_real-gain-loss']",
   periodRadio: "#termCdALL",
   displayButton: "[onclick*='search()']",
   csvButton: "[onclick*='csvDownLoad()']"
-};
+} as const satisfies CsvSelectors;
 
 /**
  * CSVダウンロード設定データ
  * セレクター定義を含む静的データ（ロジックなし）
  */
-export const CSV_DOWNLOAD_CONFIGS = {
+const csvDownloadConfigs = {
   'assetbalance': {
     description: '保有銘柄',
     steps: ['navigate-to-page', 'download-csv'],
@@ -66,6 +66,10 @@ export const CSV_DOWNLOAD_CONFIGS = {
       tabSelector: "a[href*='ass_fu_real_gain_loss.do']"
     }
   }
-} as const satisfies Record<string, CsvDownloadConfig>;
+} as const;
+
+export const CSV_DOWNLOAD_CONFIGS = csvDownloadConfigs satisfies {
+  readonly [K in keyof typeof csvDownloadConfigs]: CsvDownloadConfig<(typeof csvDownloadConfigs)[K]['steps']>;
+};
 
 export type CsvDownloadType = keyof typeof CSV_DOWNLOAD_CONFIGS;
