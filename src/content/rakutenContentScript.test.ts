@@ -563,9 +563,21 @@ describe('rakutenContentScript ステップ実行', () => {
     it('確認が返らなければ上限で横取りなしにする', async () => {
       vi.useFakeTimers()
       try {
+        const csv = document.createElement('button')
+        csv.id = 'csv-timeout'
+        document.body.appendChild(csv)
+        vi.spyOn(csv, 'getBoundingClientRect').mockReturnValue({
+          width: 10, height: 10, top: 0, left: 0, bottom: 10, right: 10, x: 0, y: 0, toJSON: () => ({})
+        } as DOMRect)
+
         const pending = sendMessage({
-          action: 'arm-csv-intercept',
-          payload: { nonce: 'n-timeout' },
+          action: 'execute-csv-download-steps',
+          payload: {
+            downloadSteps: ['download-csv'],
+            selectors: { csvButton: '#csv-timeout' },
+            interceptNonce: 'n-timeout',
+            executionId: 'arm-timeout-1',
+          },
         } as unknown as ChromeMessage)
         const result = await vi.advanceTimersByTimeAsync(5000).then(() => pending)
         expect(result).toMatchObject({ success: false })
@@ -587,9 +599,21 @@ describe('rakutenContentScript ステップ実行', () => {
       }
       window.addEventListener('message', listener)
 
+      const csv = document.createElement('button')
+      csv.id = 'csv-disarm'
+      document.body.appendChild(csv)
+      vi.spyOn(csv, 'getBoundingClientRect').mockReturnValue({
+        width: 10, height: 10, top: 0, left: 0, bottom: 10, right: 10, x: 0, y: 0, toJSON: () => ({})
+      } as DOMRect)
+
       const arm = await sendMessage({
-        action: 'arm-csv-intercept',
-        payload: { nonce: 'n-disarm' },
+        action: 'execute-csv-download-steps',
+        payload: {
+          downloadSteps: ['download-csv'],
+          selectors: { csvButton: '#csv-disarm' },
+          interceptNonce: 'n-disarm',
+          executionId: 'disarm-1',
+        },
       } as unknown as ChromeMessage)
       expect(arm.success).toBe(true)
 
@@ -696,7 +720,6 @@ describe('rakutenContentScript ステップ実行', () => {
       })
       chrome.runtime.sendMessage = sendMessageMock as never
 
-      // MAIN の ack を返すため、arm signal を受けたら ack を返す
       const ackListener = (event: MessageEvent): void => {
         if (event.data?.type === 'rakuten-csv-intercept:arm' && event.data?.nonce === 'n-decode') {
           window.postMessage({ type: 'rakuten-csv-intercept:armed', nonce: 'n-decode' }, '*')
@@ -704,9 +727,21 @@ describe('rakutenContentScript ステップ実行', () => {
       }
       window.addEventListener('message', ackListener)
 
+      const csv = document.createElement('button')
+      csv.id = 'csv-decode'
+      document.body.appendChild(csv)
+      vi.spyOn(csv, 'getBoundingClientRect').mockReturnValue({
+        width: 10, height: 10, top: 0, left: 0, bottom: 10, right: 10, x: 0, y: 0, toJSON: () => ({})
+      } as DOMRect)
+
       const res = await sendMessage({
-        action: 'arm-csv-intercept',
-        payload: { nonce: 'n-decode' },
+        action: 'execute-csv-download-steps',
+        payload: {
+          downloadSteps: ['download-csv'],
+          selectors: { csvButton: '#csv-decode' },
+          interceptNonce: 'n-decode',
+          executionId: 'decode-1',
+        },
       } as unknown as ChromeMessage)
       expect(res.success).toBe(true)
 
