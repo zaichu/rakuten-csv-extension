@@ -166,15 +166,26 @@ class RakutenCsvExtension {
     }
   }
 
+  private findMatchingElement(
+    selectorGroup: string,
+    requireInteractable: boolean
+  ): { element: Element; selector: string } | null {
+    const selectors = selectorGroup.split(',').map((s) => s.trim());
+    for (const selector of selectors) {
+      const element = document.querySelector(selector);
+      if (element && (!requireInteractable || DomUtils.isElementInteractable(element))) {
+        return { element, selector };
+      }
+    }
+    return null;
+  }
+
   private checkCsvDownloadStep(message: CheckCsvDownloadStepInstruction): DownloadResponse {
     const { step, selectors } = message.payload;
     const definition: CsvDownloadStepDefinition | undefined = CSV_DOWNLOAD_STEP_DEFINITIONS[step];
     const selector = definition ? selectors[definition.selectorKey] : undefined;
     const requireInteractable = definition?.requireInteractable ?? false;
-    const found = Boolean(selector && selector.split(',').some(candidate => {
-      const element = document.querySelector(candidate.trim());
-      return element && (!requireInteractable || DomUtils.isElementInteractable(element));
-    }));
+    const found = Boolean(selector && this.findMatchingElement(selector, requireInteractable));
     return { success: found, documentId: this.documentId };
   }
 
@@ -548,36 +559,17 @@ class RakutenCsvExtension {
     requireInteractable: boolean = false,
     signal?: AbortSignal
   ): Promise<Element> {
-    const selectors = selectorGroup.split(',').map(s => s.trim());
-
-    // 不正セレクターは querySelector の例外をそのまま呼び出し元へ伝える。
-    // 初回チェックを通過した時点でセレクターは有効と分かるため、
-    // 監視側では例外処理を持たない。
-    const findMatching = (): { element: Element; selector: string } | null => {
-      for (const selector of selectors) {
-        const element = document.querySelector(selector);
-        if (element && (!requireInteractable || DomUtils.isElementInteractable(element))) {
-          return { element, selector };
-        }
-      }
-      return null;
-    };
-
-    // 既存要素をチェック
-    const existing = findMatching();
+    const existing = this.findMatchingElement(selectorGroup, requireInteractable);
     if (existing) {
       console.log(`既存要素が見つかりました: ${existing.selector}`);
       return existing.element;
     }
 
-    // DOMの変化を待つ方式だと、変化を伴わずに押せるようになった要素（画像の読み込み後に
-    // 大きさが付いた等）を見逃して上限時間まで待つ。短い間隔で探し直し、押せるように
-    // なった時点で押す
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       this.throwIfAborted(signal);
       await this.sleepUnlessAborted(this.elementPollInterval, signal);
-      const found = findMatching();
+      const found = this.findMatchingElement(selectorGroup, requireInteractable);
       if (found) {
         console.log(`動的に要素が見つかりました: ${found.selector}`);
         return found.element;
