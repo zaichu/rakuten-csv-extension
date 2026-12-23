@@ -10,6 +10,7 @@ import type {
 } from '../types';
 import { isPageTransitionStep, CSV_DOWNLOAD_STEP_DEFINITIONS } from '../types';
 import { RakutenUtils, withTimeout, sleep, waitForTabComplete, sendTabMessageWithTimeout, toActionableErrorMessage, toActionableErrorCode } from '../utils';
+import { raceWithAbort } from './raceWithAbort';
 
 /** コンテンツスクリプト不在エラーの判定用 */
 const CONTENT_SCRIPT_MISSING_ERRORS = [
@@ -128,7 +129,7 @@ export class DownloadStepExecutor {
 
     try {
       // タブIDの決定
-      targetTabId = await this.raceWithAbort(this.determineTargetTab(tabId), signal);
+      targetTabId = await raceWithAbort(this.determineTargetTab(tabId), signal);
       this.throwIfAborted(signal);
 
       // 楽天証券タブの確認
@@ -141,13 +142,13 @@ export class DownloadStepExecutor {
       }
 
       // コンテンツスクリプトへの疎通確認
-      const connected = await this.raceWithAbort(this.checkContentScriptConnection(targetTabId), signal);
+      const connected = await raceWithAbort(this.checkContentScriptConnection(targetTabId), signal);
       this.throwIfAborted(signal);
       if (!connected) {
-        await this.raceWithAbort(this.reloadTabAndWait(targetTabId), signal);
+        await raceWithAbort(this.reloadTabAndWait(targetTabId), signal);
         this.throwIfAborted(signal);
         // 再読み込み後、再度疎通確認
-        const reconnected = await this.raceWithAbort(this.checkContentScriptConnection(targetTabId), signal);
+        const reconnected = await raceWithAbort(this.checkContentScriptConnection(targetTabId), signal);
         this.throwIfAborted(signal);
         if (!reconnected) {
           return {
@@ -302,7 +303,7 @@ export class DownloadStepExecutor {
 
       this.reportStepTiming(reportStep, steps, outcome);
       if (group.kind === 'page-transition' && group.step === 'display-data') {
-        await this.raceWithAbort(sleep(this.displayUpdateSettleTime), signal);
+        await raceWithAbort(sleep(this.displayUpdateSettleTime), signal);
       }
     }
 
@@ -325,7 +326,7 @@ export class DownloadStepExecutor {
     const deadline = startedAt + this.stepTimeout;
     let undeliveredResult: StepExecutionResponse | undefined;
     while (true) {
-      const waited = await this.raceWithAbort(
+      const waited = await raceWithAbort(
         this.waitForStepElement(tabId, steps[0], selectors, deadline, previousDocumentId, signal), signal
       );
       this.throwIfAborted(signal);
@@ -341,7 +342,7 @@ export class DownloadStepExecutor {
         }
       try {
         const sendStartedAt = Date.now();
-        const result = await this.raceWithAbort(this.executeSteps(
+        const result = await raceWithAbort(this.executeSteps(
           tabId, steps, selectors, deadline - sendStartedAt, interceptNonce, executionId
         ), signal);
         const actionCompletedAt = Date.now();
@@ -439,14 +440,14 @@ export class DownloadStepExecutor {
     while (Date.now() < deadline && !found) {
       this.throwIfAborted(signal);
       if (inFlight.size >= this.maxInFlightStepQueries) {
-        await this.raceWithAbort(Promise.race(inFlight), signal);
+        await raceWithAbort(Promise.race(inFlight), signal);
         if (found) {
           return { found: Date.now() < deadline, documentId: foundDocumentId };
         }
         continue;
       }
       const iterStartedAt = Date.now();
-      const raced = await this.raceWithAbort(Promise.race([sendQuery(), sleep(this.elementPollInterval)]), signal);
+      const raced = await raceWithAbort(Promise.race([sendQuery(), sleep(this.elementPollInterval)]), signal);
       if (typeof raced === 'object' && raced.found && isFresh(raced.documentId)) {
         return { found: Date.now() < deadline, documentId: raced.documentId };
       }
@@ -640,20 +641,6 @@ export class DownloadStepExecutor {
     if (signal?.aborted) {
       throw new Error('取得を中止しました');
     }
-  }
-
-  private raceWithAbort<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (!signal) {
-      return task;
-    }
-    if (signal.aborted) {
-      return Promise.reject(new Error('取得を中止しました'));
-    }
-    return new Promise<T>((resolve, reject) => {
-      const onAbort = (): void => reject(new Error('取得を中止しました'));
-      signal.addEventListener('abort', onAbort, { once: true });
-      task.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-    });
   }
 
   /**
