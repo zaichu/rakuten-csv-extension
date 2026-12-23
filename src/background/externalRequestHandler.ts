@@ -21,6 +21,7 @@ import type {
 import { CSV_DOWNLOAD_CONFIGS } from '../config/csvDownloadConfigs';
 import { RakutenUtils, sleep, waitForTabComplete, sendTabMessageWithTimeout, isHtmlResponse, toActionableErrorMessage } from '../utils';
 import type { DownloadStepExecutor, StepTimingReporter } from './downloadStepExecutor';
+import { raceWithAbort } from './raceWithAbort';
 
 export interface ExternalRequestHandlerConfig {
   /** CSVダウンロード手順の実行（DownloadStepExecutorそのもの） */
@@ -54,11 +55,8 @@ class FetchCancelledError extends Error {
 interface ActiveFetch {
   readonly port: chrome.runtime.Port;
   readonly kinds: readonly CsvDownloadType[];
-  cancelled: boolean;
   readonly executionId: string;
   readonly abortController: AbortController;
-  readonly notifyCancel: () => void;
-  readonly cancelledPromise: Promise<void>;
   createdTabId?: number;
   rakutenTabId?: number;
   disconnectListener?: () => void;
@@ -212,7 +210,7 @@ export class ExternalRequestHandler {
         },
         (tabId) => {
           session.createdTabId = tabId;
-          if (session.cancelled || this.active !== session) {
+          if (session.abortController.signal.aborted || this.active !== session) {
             // 中止後に届いた作成応答は監視を登録しない。他の取得が選び終わって
             // 別のタブを使っている場合だけ閉じる（選び途中の取得がこのタブを
             // 使うかもしれないあいだは閉じない）。
@@ -295,7 +293,6 @@ export class ExternalRequestHandler {
    * 実行中のタブ操作へ中止を伝え、新しい依頼の開始を妨げない。
    */
   private abortSession(session: ActiveFetch): void {
-    session.cancelled = true;
     session.abortController.abort();
     if (session.rakutenTabId !== undefined) {
       chrome.tabs.sendMessage(session.rakutenTabId, {
@@ -305,7 +302,6 @@ export class ExternalRequestHandler {
         void chrome.runtime.lastError;
       });
     }
-    session.notifyCancel();
   }
 
   /**
@@ -333,23 +329,16 @@ export class ExternalRequestHandler {
   }
 
   private createSession(port: chrome.runtime.Port, kinds: readonly CsvDownloadType[]): ActiveFetch {
-    let notifyCancel!: () => void;
-    const cancelledPromise = new Promise<void>((resolve) => {
-      notifyCancel = resolve;
-    });
     return {
       port,
       kinds: [...kinds],
-      cancelled: false,
       executionId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
       abortController: new AbortController(),
-      notifyCancel,
-      cancelledPromise,
     };
   }
 
   private throwIfCancelled(session: ActiveFetch): void {
-    if (session.cancelled) {
+    if (session.abortController.signal.aborted) {
       throw new FetchCancelledError();
     }
   }
@@ -358,15 +347,7 @@ export class ExternalRequestHandler {
    * 待ちを中止できる形で競わせる（ログイン待ち・タブの読み込み・横取りの待ちをすぐ抜ける）
    */
   private raceWithCancel<T>(session: ActiveFetch, task: Promise<T>): Promise<T> {
-    if (session.cancelled) {
-      return Promise.reject(new FetchCancelledError());
-    }
-    return Promise.race([
-      task,
-      session.cancelledPromise.then((): T => {
-        throw new FetchCancelledError();
-      }),
-    ]);
+    return raceWithAbort(task, session.abortController.signal, () => new FetchCancelledError());
   }
 
   /**
