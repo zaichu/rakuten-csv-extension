@@ -148,22 +148,7 @@ class RakutenCsvExtension {
         return this.armCsvIntercept(message.payload?.nonce);
 
       case 'disarm-csv-intercept':
-        {
-          const disarmNonce = message.payload?.nonce;
-          if (disarmNonce) {
-            const listener = this.interceptListeners.get(disarmNonce);
-            if (listener) {
-              window.removeEventListener('message', listener);
-              this.interceptListeners.delete(disarmNonce);
-            }
-          } else {
-            for (const listener of this.interceptListeners.values()) {
-              window.removeEventListener('message', listener);
-            }
-            this.interceptListeners.clear();
-          }
-        }
-        window.postMessage({ type: CSV_INTERCEPT_DISARM_TYPE, nonce: message.payload?.nonce }, '*');
+        this.disarmCsvIntercept(message.payload?.nonce);
         return { success: true, message: 'disarmed' };
 
       case 'extension-updated':
@@ -244,6 +229,26 @@ class RakutenCsvExtension {
     this.clickElementSafely(button, 'パスキーログイン', selector);
   }
 
+  private removeInterceptListener(nonce: string): void {
+    const listener = this.interceptListeners.get(nonce);
+    if (listener) {
+      window.removeEventListener('message', listener);
+      this.interceptListeners.delete(nonce);
+    }
+  }
+
+  private disarmCsvIntercept(nonce?: string): void {
+    if (nonce !== undefined) {
+      this.removeInterceptListener(nonce);
+    } else {
+      for (const listener of this.interceptListeners.values()) {
+        window.removeEventListener('message', listener);
+      }
+      this.interceptListeners.clear();
+    }
+    window.postMessage({ type: CSV_INTERCEPT_DISARM_TYPE, nonce }, '*');
+  }
+
   private async armCsvIntercept(nonce?: string, signal?: AbortSignal): Promise<DownloadResponse> {
     const n = nonce ?? '';
     if (!this.interceptListeners.has(n)) {
@@ -311,23 +316,13 @@ class RakutenCsvExtension {
       const onAbort = (): void => {
         window.clearTimeout(timeout);
         window.removeEventListener('message', ackListener);
-        const resultListener = this.interceptListeners.get(n);
-        if (resultListener) {
-          window.removeEventListener('message', resultListener);
-          this.interceptListeners.delete(n);
-        }
-        window.postMessage({ type: CSV_INTERCEPT_DISARM_TYPE, nonce: n }, '*');
+        this.disarmCsvIntercept(n);
         resolve({ success: false, error: '取得を中止しました', code: 'cancelled' });
       };
       const timeout = window.setTimeout(() => {
         signal?.removeEventListener('abort', onAbort);
         window.removeEventListener('message', ackListener);
-        const resultListener = this.interceptListeners.get(n);
-        if (resultListener) {
-          window.removeEventListener('message', resultListener);
-          this.interceptListeners.delete(n);
-        }
-        window.postMessage({ type: CSV_INTERCEPT_DISARM_TYPE, nonce: n }, '*');
+        this.disarmCsvIntercept(n);
         resolve({ success: false, error: '横取りなし / method=不明 / status=なし / contentType=不明', code: 'intercept-missing' });
       }, 5000);
 

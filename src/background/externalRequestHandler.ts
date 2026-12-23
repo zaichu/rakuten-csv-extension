@@ -496,83 +496,76 @@ export class ExternalRequestHandler {
     const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const resultPromise = this.waitForInterceptResult(nonce);
 
-    let stepResult: DownloadResponse;
-    const pending = this.downloadRunner.executeDownloadRequest(
-      {
-        action: 'download-csv-request',
-        payload: {
-          selectedOptions: [kind],
-          tabId,
-          interceptNonce: nonce,
-          executionId: session.executionId,
-        },
-      },
-      reportStep,
-      session.abortController.signal
-    );
     try {
-      stepResult = await this.raceWithCancel(session, pending);
-    } catch (error) {
-      this.cancelIntercept(tabId, nonce);
-      if (error instanceof FetchCancelledError) {
-        throw error;
+      let stepResult: DownloadResponse;
+      try {
+        const pending = this.downloadRunner.executeDownloadRequest(
+          {
+            action: 'download-csv-request',
+            payload: {
+              selectedOptions: [kind],
+              tabId,
+              interceptNonce: nonce,
+              executionId: session.executionId,
+            },
+          },
+          reportStep,
+          session.abortController.signal
+        );
+        stepResult = await this.raceWithCancel(session, pending);
+      } catch (error) {
+        if (error instanceof FetchCancelledError) {
+          throw error;
+        }
+        return {
+          success: false,
+          reason: toActionableErrorMessage('横取りなし / method=不明 / status=なし / contentType=不明'),
+          code: 'intercept-missing',
+          stepTimings,
+        };
       }
+
+      if (!stepResult.success) {
+        return {
+          success: false,
+          reason: toActionableErrorMessage(stepResult.error, stepResult.code),
+          code: stepResult.code,
+          stepTimings,
+        };
+      }
+
+      this.startInterceptTimeout(nonce, this.interceptTimeoutMs);
+
+      const intercepted = await this.raceWithCancel(session, resultPromise);
+      if (!intercepted || !intercepted.success || !intercepted.content) {
+        const raw =
+          intercepted?.error ??
+          '横取りなし / method=不明 / status=なし / contentType=不明';
+        return { success: false, reason: toActionableErrorMessage(raw), code: 'intercept-missing', stepTimings };
+      }
+
+      const content = intercepted.content;
+      if (isHtmlResponse(content, intercepted.contentType)) {
+        return {
+          success: false,
+          reason: toActionableErrorMessage('横取りなし / method=不明 / status=なし / contentType=不明'),
+          code: 'intercept-missing',
+          stepTimings,
+        };
+      }
+
       return {
-        success: false,
-        reason: toActionableErrorMessage('横取りなし / method=不明 / status=なし / contentType=不明'),
-        code: 'intercept-missing',
+        success: true,
+        csv: {
+          kind,
+          content,
+          fetchedAt: new Date().toISOString(),
+        },
         stepTimings,
       };
-    }
-
-    if (!stepResult.success) {
+    } finally {
       this.cancelIntercept(tabId, nonce);
-      return {
-        success: false,
-        reason: toActionableErrorMessage(stepResult.error, stepResult.code),
-        code: stepResult.code,
-        stepTimings,
-      };
     }
-
-    this.startInterceptTimeout(nonce, this.interceptTimeoutMs);
-
-    let intercepted: DownloadResponse;
-    try {
-      intercepted = await this.raceWithCancel(session, resultPromise);
-    } catch (error) {
-      this.cancelIntercept(tabId, nonce);
-      throw error;
-    }
-    if (!intercepted || !intercepted.success || !intercepted.content) {
-      this.cancelIntercept(tabId, nonce);
-      const raw =
-        intercepted?.error ??
-        '横取りなし / method=不明 / status=なし / contentType=不明';
-      return { success: false, reason: toActionableErrorMessage(raw), code: 'intercept-missing', stepTimings };
-    }
-
-    const content = intercepted.content;
-    if (isHtmlResponse(content, intercepted.contentType)) {
-      this.cancelIntercept(tabId, nonce);
-      return {
-        success: false,
-        reason: toActionableErrorMessage('横取りなし / method=不明 / status=なし / contentType=不明'),
-        code: 'intercept-missing',
-        stepTimings,
-      };
-    }
-
-    this.cancelIntercept(tabId, nonce);
-    return {
-      success: true,
-      csv: {
-        kind,
-        content,
-        fetchedAt: new Date().toISOString(),
-      },
-      stepTimings,
-    };
   }
 
   private interceptResolvers = new Map<
@@ -582,17 +575,20 @@ export class ExternalRequestHandler {
 
   private waitForInterceptResult(nonce: string): Promise<DownloadResponse> {
     return new Promise<DownloadResponse>((resolve) => {
-      this.interceptResolvers.set(nonce, {
-        resolver: (result) => {
-          const entry = this.interceptResolvers.get(nonce);
-          if (entry?.timer) {
-            clearTimeout(entry.timer);
-          }
-          this.interceptResolvers.delete(nonce);
-          resolve(result);
-        },
-      });
+      this.interceptResolvers.set(nonce, { resolver: resolve });
     });
+  }
+
+  private releaseIntercept(nonce: string): { readonly resolver: (result: DownloadResponse) => void; timer?: ReturnType<typeof setTimeout> } | undefined {
+    const entry = this.interceptResolvers.get(nonce);
+    if (!entry) {
+      return undefined;
+    }
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+    }
+    this.interceptResolvers.delete(nonce);
+    return entry;
   }
 
   private startInterceptTimeout(nonce: string, timeoutMs: number): void {
@@ -601,19 +597,12 @@ export class ExternalRequestHandler {
       return;
     }
     entry.timer = setTimeout(() => {
-      this.interceptResolvers.delete(nonce);
-      entry.resolver({ success: false, error: '横取りなし / method=不明 / status=なし / contentType=不明' });
+      this.releaseIntercept(nonce)?.resolver({ success: false, error: '横取りなし / method=不明 / status=なし / contentType=不明' });
     }, timeoutMs);
   }
 
   private cancelIntercept(tabId: number, nonce: string): void {
-    const entry = this.interceptResolvers.get(nonce);
-    if (entry) {
-      if (entry.timer) {
-        clearTimeout(entry.timer);
-      }
-      this.interceptResolvers.delete(nonce);
-    }
+    this.releaseIntercept(nonce);
     try {
       chrome.tabs.sendMessage(
         tabId,
@@ -628,14 +617,10 @@ export class ExternalRequestHandler {
   }
 
   public resolveIntercept(payload: CsvInterceptResultMessage['payload']): void {
-    const entry = this.interceptResolvers.get(payload.nonce);
+    const entry = this.releaseIntercept(payload.nonce);
     if (!entry) {
       return;
     }
-    if (entry.timer) {
-      clearTimeout(entry.timer);
-    }
-    this.interceptResolvers.delete(payload.nonce);
     entry.resolver({
       success: payload.ok === true && typeof payload.content === 'string',
       content: payload.content,

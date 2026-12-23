@@ -575,6 +575,34 @@ describe('rakutenContentScript ステップ実行', () => {
       }
     })
 
+    it('明示解除で横取りをやめる', async () => {
+      const disarmed: string[] = []
+      const listener = (event: MessageEvent): void => {
+        if (event.data?.type === 'rakuten-csv-intercept:disarm') {
+          disarmed.push(event.data?.nonce ?? '')
+        }
+        if (event.data?.type === 'rakuten-csv-intercept:arm') {
+          window.postMessage({ type: 'rakuten-csv-intercept:armed', nonce: event.data?.nonce }, '*')
+        }
+      }
+      window.addEventListener('message', listener)
+
+      const arm = await sendMessage({
+        action: 'arm-csv-intercept',
+        payload: { nonce: 'n-disarm' },
+      } as unknown as ChromeMessage)
+      expect(arm.success).toBe(true)
+
+      await sendMessage({
+        action: 'disarm-csv-intercept',
+        payload: { nonce: 'n-disarm' },
+      } as unknown as ChromeMessage)
+
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      window.removeEventListener('message', listener)
+      expect(disarmed).toContain('n-disarm')
+    })
+
     it('確認待ちの中止で横取りをやめて中止にする', async () => {
       vi.useFakeTimers()
       try {
