@@ -1,4 +1,4 @@
-import type { CsvDownloadType } from './rakuten';
+import type { CsvDownloadType } from '../config/csvDownloadConfigs';
 
 /**
  * セレクター定義（共通）
@@ -259,7 +259,6 @@ export interface ExternalErrorResponse {
  * CSVダウンロード処理の設定
  */
 export interface CsvDownloadConfig {
-  readonly downloadType: CsvDownloadType;
   readonly steps: readonly CsvDownloadStep[];
   readonly selectors: CsvSelectors;
   readonly description: string;

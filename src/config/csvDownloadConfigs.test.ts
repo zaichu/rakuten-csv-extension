@@ -73,8 +73,6 @@ describe('csvDownloadConfigs セレクター', () => {
       'domesticstock',
       'mutualfund',
     ]
-    for (const type of types) {
-      expect(CSV_DOWNLOAD_CONFIGS[type].downloadType).toBe(type)
-    }
+    expect(Object.keys(CSV_DOWNLOAD_CONFIGS).sort()).toEqual([...types].sort())
   })
 })
