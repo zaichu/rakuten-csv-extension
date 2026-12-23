@@ -30,13 +30,21 @@ export interface CsvDownloadStepDefinition {
   readonly isPageTransition: boolean;
 }
 
-export const CSV_DOWNLOAD_STEP_DEFINITIONS: Record<CsvDownloadStep, CsvDownloadStepDefinition> = {
+export const CSV_DOWNLOAD_STEP_DEFINITIONS = {
   'navigate-to-page': { selectorKey: 'menuLink', actionName: 'ページ遷移', requireInteractable: false, isPageTransition: true },
   'select-tab': { selectorKey: 'tabSelector', actionName: 'タブ選択', requireInteractable: false, isPageTransition: true },
   'select-period': { selectorKey: 'periodRadio', actionName: '期間選択', requireInteractable: false, isPageTransition: false },
   'display-data': { selectorKey: 'displayButton', actionName: 'データ表示', requireInteractable: true, isPageTransition: true },
   'download-csv': { selectorKey: 'csvButton', actionName: 'CSVダウンロード', requireInteractable: true, isPageTransition: false },
-};
+} as const satisfies Record<CsvDownloadStep, CsvDownloadStepDefinition>;
+
+export type CsvStepSelectorKeys<S extends CsvDownloadStep> =
+  (typeof CSV_DOWNLOAD_STEP_DEFINITIONS)[S]['selectorKey'];
+
+export type CsvSelectorsForSteps<S extends readonly CsvDownloadStep[]> =
+  readonly CsvDownloadStep[] extends S
+    ? CsvSelectors
+    : CsvSelectors & { readonly [K in CsvStepSelectorKeys<S[number]>]-?: string };
 
 export const PAGE_TRANSITION_STEPS: ReadonlySet<CsvDownloadStep> = new Set(
   (Object.keys(CSV_DOWNLOAD_STEP_DEFINITIONS) as CsvDownloadStep[]).filter(
@@ -257,9 +265,9 @@ export interface ExternalErrorResponse {
 /**
  * CSVダウンロード処理の設定
  */
-export interface CsvDownloadConfig {
-  readonly steps: readonly CsvDownloadStep[];
-  readonly selectors: CsvSelectors;
+export interface CsvDownloadConfig<S extends readonly CsvDownloadStep[] = readonly CsvDownloadStep[]> {
+  readonly steps: S;
+  readonly selectors: CsvSelectorsForSteps<S>;
   readonly description: string;
 }
 
