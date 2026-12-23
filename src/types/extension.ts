@@ -116,7 +116,6 @@ export type ContentScriptMessage =
   | CheckLoginStateInstruction
   | { readonly action: 'check-connection' }
   | { readonly action: 'cancel-csv-download'; readonly payload: { readonly executionId: string } }
-  | { readonly action: 'arm-csv-intercept'; readonly payload?: { readonly nonce?: string } }
   | { readonly action: 'disarm-csv-intercept'; readonly payload?: { readonly nonce?: string } };
 
 /**

@@ -947,22 +947,6 @@ describe('externalRequestHandler', () => {
       vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
         const message = args[1] as { action?: string; payload?: { nonce?: string } };
         const callback = args[2] as ((response?: unknown) => void) | undefined;
-        if (message.action === 'arm-csv-intercept') {
-          const nonce = message.payload?.nonce ?? ''
-          setTimeout(() => {
-            handler.resolveIntercept({
-              nonce,
-              ok: true,
-              content: CSV_CONTENT,
-              contentType: 'text/csv',
-              status: 200,
-              requestType: 'anchor',
-              method: 'GET',
-            })
-          }, 0)
-          callback?.({ success: true, message: 'armed' })
-          return
-        }
         if (message.action === 'check-login-state') {
           callback?.({ success: true, loggedIn: true })
           return
@@ -1140,10 +1124,6 @@ describe('externalRequestHandler', () => {
       vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
         const message = args[1] as { action?: string }
         const callback = args[2] as ((response?: unknown) => void) | undefined
-        if (message.action === 'arm-csv-intercept') {
-          callback?.({ success: true, message: 'armed' })
-          return
-        }
         if (message.action === 'check-login-state') {
           callback?.({ success: true, loggedIn: true })
           return
@@ -1173,10 +1153,6 @@ describe('externalRequestHandler', () => {
       vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
         const message = args[1] as { action?: string }
         const callback = args[2] as ((response?: unknown) => void) | undefined
-        if (message.action === 'arm-csv-intercept') {
-          callback?.({ success: true, message: 'armed' })
-          return
-        }
         if (message.action === 'check-login-state') {
           callback?.({ success: true, loggedIn: true })
           return

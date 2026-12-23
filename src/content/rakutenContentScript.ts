@@ -144,9 +144,6 @@ class RakutenCsvExtension {
       case 'check-login-state':
         return this.handleCheckLoginState();
 
-      case 'arm-csv-intercept':
-        return this.armCsvIntercept(message.payload?.nonce);
-
       case 'disarm-csv-intercept':
         this.disarmCsvIntercept(message.payload?.nonce);
         return { success: true, message: 'disarmed' };
