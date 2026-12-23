@@ -32,12 +32,6 @@ type PostedMessage = FetchLatestCsvProgress | FetchLatestCsvResult | ExternalErr
 
 type PortListener = (message: unknown) => void
 
-type SendMessageImpl = (
-  tabId: number,
-  message: { action: string; payload?: Record<string, unknown> },
-  callback?: (response: unknown) => void
-) => void
-
 function createPort(origin: string) {
   const posted: PostedMessage[] = []
   const listeners: PortListener[] = []
@@ -62,7 +56,7 @@ function createPort(origin: string) {
   return { port, posted, listeners, disconnectListeners }
 }
 
-import { createTestExecutor, resetTestDoubles, silenceConsole } from '../tests/fixtures'
+import { createTestExecutor, resetTestDoubles, silenceConsole, stubTabsSendMessage as setTabsSendMessageImpl } from '../tests/fixtures'
 /**
  * ハンドラと、ダウンロード手順を実行するランナーを用意する
  *
@@ -111,13 +105,6 @@ function createHandler(
   })
 
   return { handler, runner: executor, executed }
-}
-
-function setTabsSendMessageImpl(impl: SendMessageImpl): void {
-  const mock = chrome.tabs.sendMessage as unknown as {
-    mockImplementation: (fn: SendMessageImpl) => void
-  }
-  mock.mockImplementation(impl)
 }
 
 type TabsUpdateImpl = (
@@ -943,16 +930,13 @@ describe('externalRequestHandler', () => {
       const { handler, executed } = createHandler()
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
-      const originalSendMessage = vi.mocked(chrome.tabs.sendMessage)
-      vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
-        const message = args[1] as { action?: string; payload?: { nonce?: string } };
-        const callback = args[2] as ((response?: unknown) => void) | undefined;
+      setTabsSendMessageImpl((_tabId, message, callback) => {
         if (message.action === 'check-login-state') {
           callback?.({ success: true, loggedIn: true })
           return
         }
         callback?.({ success: true })
-      }) as never)
+      })
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
@@ -963,8 +947,6 @@ describe('externalRequestHandler', () => {
       expect(result.failures).toEqual([])
       expect(executed).toEqual(['assetbalance'])
       expect(chrome.runtime.getPlatformInfo).not.toHaveBeenCalled()
-
-      vi.mocked(chrome.tabs.sendMessage).mockImplementation(originalSendMessage.getMockImplementation()!)
     })
 
     it('OS 情報が取得できなくても横取りする', async () => {
@@ -1003,15 +985,13 @@ describe('externalRequestHandler', () => {
       })
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
-      vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
-        const message = args[1] as { action?: string }
-        const callback = args[2] as ((response?: unknown) => void) | undefined
+      setTabsSendMessageImpl((_tabId, message, callback) => {
         if (message.action === 'check-login-state') {
           callback?.({ success: true, loggedIn: true })
           return
         }
         callback?.({ success: true })
-      }) as never)
+      })
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
@@ -1085,15 +1065,13 @@ describe('externalRequestHandler', () => {
       vi.spyOn(runner, 'executeDownloadRequest').mockResolvedValue({ success: true, message: 'ok' })
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
-      vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
-        const message = args[1] as { action?: string }
-        const callback = args[2] as ((response?: unknown) => void) | undefined
+      setTabsSendMessageImpl((_tabId, message, callback) => {
         if (message.action === 'check-login-state') {
           callback?.({ success: true, loggedIn: true })
           return
         }
         callback?.({ success: true })
-      }) as never)
+      })
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
@@ -1121,15 +1099,13 @@ describe('externalRequestHandler', () => {
       })
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
-      vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
-        const message = args[1] as { action?: string }
-        const callback = args[2] as ((response?: unknown) => void) | undefined
+      setTabsSendMessageImpl((_tabId, message, callback) => {
         if (message.action === 'check-login-state') {
           callback?.({ success: true, loggedIn: true })
           return
         }
         callback?.({ success: true })
-      }) as never)
+      })
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
@@ -1150,15 +1126,13 @@ describe('externalRequestHandler', () => {
       vi.spyOn(executor, 'executeDownloadRequest').mockRejectedValue(new Error('https://example.com/csv?secret=leak'))
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
-      vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
-        const message = args[1] as { action?: string }
-        const callback = args[2] as ((response?: unknown) => void) | undefined
+      setTabsSendMessageImpl((_tabId, message, callback) => {
         if (message.action === 'check-login-state') {
           callback?.({ success: true, loggedIn: true })
           return
         }
         callback?.({ success: true })
-      }) as never)
+      })
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
@@ -1191,15 +1165,13 @@ describe('externalRequestHandler', () => {
       })
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
-      vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
-        const message = args[1] as { action?: string }
-        const callback = args[2] as ((response?: unknown) => void) | undefined
+      setTabsSendMessageImpl((_tabId, message, callback) => {
         if (message.action === 'check-login-state') {
           callback?.({ success: true, loggedIn: true })
           return
         }
         callback?.({ success: true })
-      }) as never)
+      })
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
@@ -1216,18 +1188,16 @@ describe('externalRequestHandler', () => {
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
       const disarmed: string[] = []
 
-      vi.mocked(chrome.tabs.sendMessage).mockImplementation(((...args: unknown[]) => {
-        const message = args[1] as { action?: string; payload?: { nonce?: string } }
-        const callback = args[2] as ((response?: unknown) => void) | undefined
+      setTabsSendMessageImpl((_tabId, message, callback) => {
         if (message.action === 'check-login-state') {
           callback?.({ success: true, loggedIn: true })
           return
         }
         if (message.action === 'disarm-csv-intercept') {
-          disarmed.push(message.payload?.nonce ?? '')
+          disarmed.push((message.payload?.nonce as string | undefined) ?? '')
         }
         callback?.({ success: true })
-      }) as never)
+      })
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
