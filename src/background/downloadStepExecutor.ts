@@ -331,15 +331,15 @@ export class DownloadStepExecutor {
       );
       this.throwIfAborted(signal);
       if (!waited.found) {
-          return {
-            response: undeliveredResult ?? {
-              success: false,
-              error: `ステップ ${steps[0]} の要素待ちがタイムアウトしました（${this.stepTimeout}ms）`,
-              step: steps[0],
-              code: 'element-timeout'
-            }
-          };
-        }
+        return {
+          response: undeliveredResult ?? {
+            success: false,
+            error: `ステップ ${steps[0]} の要素待ちがタイムアウトしました（${this.stepTimeout}ms）`,
+            step: steps[0],
+            code: 'element-timeout'
+          }
+        };
+      }
       try {
         const sendStartedAt = Date.now();
         const result = await raceWithAbort(this.executeSteps(
@@ -347,14 +347,20 @@ export class DownloadStepExecutor {
         ), signal);
         const actionCompletedAt = Date.now();
         if (result.success) {
-          const completed = await this.completeSuccessfulResult(
-            result,
-            startedAt, sendStartedAt, actionCompletedAt
-          );
-          return { ...completed, queriedDocumentId: result.documentId ?? waited.documentId };
+          return {
+            response: result,
+            timing: {
+              startedAt,
+              sendStartedAt,
+              actionCompletedAt,
+              receivedAt: result.receivedAt,
+              contentTimings: result.contentTimings,
+            },
+            queriedDocumentId: result.documentId ?? waited.documentId
+          };
         }
 
-        if (result.code === 'content-script-missing') {
+        if (this.shouldRetryAfterUndeliveredExecution(result)) {
           undeliveredResult = result;
           continue;
         }
@@ -374,21 +380,30 @@ export class DownloadStepExecutor {
     }
   }
 
-  private async completeSuccessfulResult(
-    result: StepExecutionResponse,
-    startedAt: number,
-    sendStartedAt: number,
-    actionCompletedAt: number
-  ): Promise<StepExecutionOutcome> {
+  private shouldRetryAfterUndeliveredExecution(result: StepExecutionResponse): boolean {
+    return result.code === 'content-script-missing';
+  }
+
+  private isStaleTransitionDocument(
+    documentId: string | undefined,
+    previousDocumentId: string | undefined,
+    waitStartedAt: number
+  ): boolean {
+    if (previousDocumentId === undefined || documentId === undefined) {
+      return false;
+    }
+    if (documentId !== previousDocumentId) {
+      return false;
+    }
+    return Date.now() - waitStartedAt < this.transitionDocumentTimeout;
+  }
+
+  private toStepExecutionCommunicationFailure(lastErrorMessage: string): StepExecutionResponse {
     return {
-      response: result,
-      timing: {
-        startedAt,
-        sendStartedAt,
-        actionCompletedAt,
-        receivedAt: result.receivedAt,
-        contentTimings: result.contentTimings,
-      }
+      success: false,
+      error: `コンテンツスクリプトとの通信に失敗: ${lastErrorMessage}`,
+      communicationFailed: true,
+      code: isContentScriptMissingError(lastErrorMessage) ? 'content-script-missing' : 'connection-failed'
     };
   }
 
@@ -415,20 +430,11 @@ export class DownloadStepExecutor {
     const inFlight = new Set<Promise<StepElementWaitResult>>();
     let found = false;
     let foundDocumentId: string | undefined;
-    const isFresh = (documentId: string | undefined): boolean => {
-      if (previousDocumentId === undefined || documentId === undefined) {
-        return true;
-      }
-      if (documentId !== previousDocumentId) {
-        return true;
-      }
-      return Date.now() - waitStartedAt >= this.transitionDocumentTimeout;
-    };
     const sendQuery = (): Promise<StepElementWaitResult> => {
       const query = this.queryStepElement(tabId, instruction, deadline);
       inFlight.add(query);
       void query.then((result) => {
-        if (result.found && isFresh(result.documentId) && Date.now() < deadline) {
+        if (result.found && !this.isStaleTransitionDocument(result.documentId, previousDocumentId, waitStartedAt) && Date.now() < deadline) {
           found = true;
           foundDocumentId = result.documentId;
         }
@@ -448,7 +454,7 @@ export class DownloadStepExecutor {
       }
       const iterStartedAt = Date.now();
       const raced = await raceWithAbort(Promise.race([sendQuery(), sleep(this.elementPollInterval)]), signal);
-      if (typeof raced === 'object' && raced.found && isFresh(raced.documentId)) {
+      if (typeof raced === 'object' && raced.found && !this.isStaleTransitionDocument(raced.documentId, previousDocumentId, waitStartedAt)) {
         return { found: Date.now() < deadline, documentId: raced.documentId };
       }
       if (found) {
@@ -551,13 +557,7 @@ export class DownloadStepExecutor {
     const sendMessagePromise = new Promise<StepExecutionResponse>((resolve) => {
       chrome.tabs.sendMessage(tabId, instruction, (response) => {
         if (chrome.runtime.lastError) {
-          const errorMessage = chrome.runtime.lastError.message ?? '';
-          resolve({
-            success: false,
-            error: `コンテンツスクリプトとの通信に失敗: ${errorMessage}`,
-            communicationFailed: true,
-            code: isContentScriptMissingError(errorMessage) ? 'content-script-missing' : 'connection-failed'
-          });
+          resolve(this.toStepExecutionCommunicationFailure(chrome.runtime.lastError.message ?? ''));
           return;
         }
         resolve(response || {
