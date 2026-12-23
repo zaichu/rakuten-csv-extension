@@ -622,9 +622,10 @@ describe('rakutenContentScript ステップ実行', () => {
         payload: { nonce: 'n-disarm' },
       } as unknown as ChromeMessage)
 
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      await vi.waitFor(() => {
+        expect(disarmed).toContain('n-disarm')
+      })
       window.removeEventListener('message', listener)
-      expect(disarmed).toContain('n-disarm')
     })
 
     it('確認待ちの中止で横取りをやめて中止にする', async () => {
