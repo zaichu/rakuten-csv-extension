@@ -224,40 +224,13 @@ export class ExternalRequestHandler {
           this.watchRakutenTab(session, tabId);
         }
       );
-      if (this.active !== session) {
-        return;
-      }
-      this.active = null;
-      this.detachSessionListeners(session);
-      try {
-        port.postMessage(result);
-      } catch {
-        // 閉じた画面への送信は無視する
-      }
-      if (session.createdTabId !== undefined) {
-        await chrome.tabs.remove(session.createdTabId).catch(() => undefined);
-      }
-      await this.focusTab(port.sender?.tab as chrome.tabs.Tab).catch(() => undefined);
+      await this.finishActiveSession(session, port, result);
     } catch (error) {
       if (error instanceof FetchCancelledError) {
         await this.finishCancelled(session, port);
         return;
       }
-      if (this.active !== session) {
-        return;
-      }
-      this.active = null;
-      this.detachSessionListeners(session);
-      const fallback = errorResponse('CSVの取得中に予期しないエラーが発生しました');
-      try {
-        port.postMessage(fallback);
-      } catch {
-        // 閉じた画面への送信は無視する
-      }
-      if (session.createdTabId !== undefined) {
-        await chrome.tabs.remove(session.createdTabId).catch(() => undefined);
-      }
-      await this.focusTab(port.sender?.tab as chrome.tabs.Tab).catch(() => undefined);
+      await this.finishActiveSession(session, port, errorResponse('CSVの取得中に予期しないエラーが発生しました'));
     }
   }
 
@@ -312,13 +285,21 @@ export class ExternalRequestHandler {
    * それ以外は状態を空け、開いたタブを閉じ、残っている接続先へ中止を返す。
    */
   private async finishCancelled(session: ActiveFetch, port: chrome.runtime.Port): Promise<void> {
+    await this.finishActiveSession(session, port, errorResponse(FETCH_CANCELLED_MESSAGE));
+  }
+
+  private async finishActiveSession(
+    session: ActiveFetch,
+    port: chrome.runtime.Port,
+    message: FetchLatestCsvResult | ExternalErrorResponse
+  ): Promise<void> {
     if (this.active !== session) {
       return;
     }
     this.active = null;
     this.detachSessionListeners(session);
     try {
-      port.postMessage(errorResponse(FETCH_CANCELLED_MESSAGE));
+      port.postMessage(message);
     } catch {
       // 閉じた画面への送信は無視する
     }
