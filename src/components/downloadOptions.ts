@@ -27,7 +27,7 @@ export const CATEGORY_META: Record<DownloadCategory, { readonly label: string; r
 /**
  * ダウンロードオプションの定義
  */
-export const DOWNLOAD_OPTIONS: readonly DownloadOption[] = [
+export const DOWNLOAD_OPTIONS = [
   {
     id: 'assetbalance',
     label: '国内株式',
@@ -58,7 +58,11 @@ export const DOWNLOAD_OPTIONS: readonly DownloadOption[] = [
     icon: '📋',
     category: 'transaction'
   }
-] as const;
+] as const satisfies readonly DownloadOption[];
+
+type MissingDownloadOption = Exclude<CsvDownloadType, (typeof DOWNLOAD_OPTIONS)[number]['id']>;
+const _downloadOptionsCoverAllCsvTypes: [MissingDownloadOption] extends [never] ? true : never = true;
+void _downloadOptionsCoverAllCsvTypes;
 
 /**
  * カテゴリ別にグループ化されたオプション

@@ -1,4 +1,4 @@
-import type { CsvDownloadConfig, CsvDownloadType, CsvSelectors } from '../types';
+import type { CsvDownloadConfig, CsvSelectors } from '../types/extension';
 
 /**
  * 実現損益系の共通セレクター
@@ -16,9 +16,8 @@ const realGainLossBaseSelectors: CsvSelectors = {
  * CSVダウンロード設定データ
  * セレクター定義を含む静的データ（ロジックなし）
  */
-export const CSV_DOWNLOAD_CONFIGS: Record<CsvDownloadType, CsvDownloadConfig> = {
+export const CSV_DOWNLOAD_CONFIGS = {
   'assetbalance': {
-    downloadType: 'assetbalance',
     description: '保有銘柄',
     steps: ['navigate-to-page', 'download-csv'],
     selectors: {
@@ -31,7 +30,6 @@ export const CSV_DOWNLOAD_CONFIGS: Record<CsvDownloadType, CsvDownloadConfig> = 
     }
   },
   'fundbalance': {
-    downloadType: 'fundbalance',
     description: '投資信託の保有残高',
     steps: ['navigate-to-page', 'download-csv'],
     selectors: {
@@ -42,7 +40,6 @@ export const CSV_DOWNLOAD_CONFIGS: Record<CsvDownloadType, CsvDownloadConfig> = 
     }
   },
   'dividend': {
-    downloadType: 'dividend',
     description: '配当金・分配金',
     steps: ['navigate-to-page', 'select-period', 'display-data', 'download-csv'],
     selectors: {
@@ -57,13 +54,11 @@ export const CSV_DOWNLOAD_CONFIGS: Record<CsvDownloadType, CsvDownloadConfig> = 
     }
   },
   'domesticstock': {
-    downloadType: 'domesticstock',
     description: '国内株式の実現損益',
     steps: ['navigate-to-page', 'select-period', 'display-data', 'download-csv'],
     selectors: { ...realGainLossBaseSelectors }
   },
   'mutualfund': {
-    downloadType: 'mutualfund',
     description: '投資信託の実現損益',
     steps: ['navigate-to-page', 'select-tab', 'select-period', 'display-data', 'download-csv'],
     selectors: {
@@ -71,4 +66,6 @@ export const CSV_DOWNLOAD_CONFIGS: Record<CsvDownloadType, CsvDownloadConfig> = 
       tabSelector: "a[href*='ass_fu_real_gain_loss.do']"
     }
   }
-};
+} as const satisfies Record<string, CsvDownloadConfig>;
+
+export type CsvDownloadType = keyof typeof CSV_DOWNLOAD_CONFIGS;
