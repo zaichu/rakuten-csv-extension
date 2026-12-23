@@ -8,13 +8,14 @@ declare global {
     // eslint-disable-next-line @typescript-eslint/no-namespace
     namespace tabs {
       /**
-       * @types/chrome の tabs.query はコールバック形式のオーバーロードが
+       * @types/chrome の tabs.query と tabs.get はコールバック形式のオーバーロードが
        * 最後に宣言されているため、vi.mocked(chrome.tabs.query) の戻り値型解決が
        * void になり mockResolvedValueOnce が型エラーになる。
        * Promise 形式を末尾に追記して型解決を Promise<Tab[]> にする。
        * シグネチャ自体は既存のものと同一であり、ランタイムへの影響はない。
        */
       function query(queryInfo: QueryInfo): Promise<Tab[]>
+      function get(tabId: number): Promise<Tab>
     }
   }
 }

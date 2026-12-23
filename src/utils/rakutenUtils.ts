@@ -9,7 +9,8 @@ export class RakutenUtils {
   /** 楽天証券のトップページ（未ログイン時はログイン画面へ遷移する） */
   static readonly BASE_URL = 'https://www.rakuten-sec.co.jp';
 
-  private static readonly DOMAIN_PATTERN = 'rakuten-sec.co.jp';
+  private static readonly DOMAIN = 'rakuten-sec.co.jp';
+  static readonly TAB_URL_PATTERN = `https://*.${this.DOMAIN}/*`;
 
   /** 証券Webのトップページ */
   static readonly SHOKEN_WEB_URL = 'https://shoken-webapp.pages.dev';
@@ -19,9 +20,9 @@ export class RakutenUtils {
    */
   static isRakutenSecurities(url: string): boolean {
     try {
-      return url.includes(this.DOMAIN_PATTERN);
-    } catch (error) {
-      console.warn('URL判定エラー:', error);
+      const { protocol, hostname } = new URL(url);
+      return protocol === 'https:' && (hostname === this.DOMAIN || hostname.endsWith(`.${this.DOMAIN}`));
+    } catch {
       return false;
     }
   }

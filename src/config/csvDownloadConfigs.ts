@@ -19,6 +19,7 @@ const realGainLossBaseSelectors = {
 const csvDownloadConfigs = {
   'assetbalance': {
     description: '保有銘柄',
+    headers: [['銘柄コード', '保有数量［株］'], ['銘柄コード', '数量']],
     steps: ['navigate-to-page', 'download-csv'],
     selectors: {
       // マイメニューから保有銘柄のページに遷移 - 国内株式のリンクに対応
@@ -31,6 +32,7 @@ const csvDownloadConfigs = {
   },
   'fundbalance': {
     description: '投資信託の保有残高',
+    headers: [['投資信託種別', 'ファンド', '保有数量[口]']],
     steps: ['navigate-to-page', 'download-csv'],
     selectors: {
       // マイメニューから投資信託の保有一覧ページに遷移
@@ -41,6 +43,7 @@ const csvDownloadConfigs = {
   },
   'dividend': {
     description: '配当金・分配金',
+    headers: [['入金日', '商品', '口座'], ['入金日(受渡日)', '商品', '口座']],
     steps: ['navigate-to-page', 'select-period', 'display-data', 'download-csv'],
     selectors: {
       // マイメニューから配当金・分配金のページに遷移 - より広範囲のセレクターを使用
@@ -55,11 +58,13 @@ const csvDownloadConfigs = {
   },
   'domesticstock': {
     description: '国内株式の実現損益',
+    headers: [['約定日', '受渡日', '銘柄コード']],
     steps: ['navigate-to-page', 'select-period', 'display-data', 'download-csv'],
     selectors: { ...realGainLossBaseSelectors }
   },
   'mutualfund': {
     description: '投資信託の実現損益',
+    headers: [['約定日', '受渡日', 'ファンド名']],
     steps: ['navigate-to-page', 'select-tab', 'select-period', 'display-data', 'download-csv'],
     selectors: {
       ...realGainLossBaseSelectors,

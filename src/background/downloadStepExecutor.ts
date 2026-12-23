@@ -145,6 +145,16 @@ export class DownloadStepExecutor {
       const connected = await raceWithAbort(this.checkContentScriptConnection(targetTabId), signal);
       this.throwIfAborted(signal);
       if (!connected) {
+        const tab = await raceWithAbort(chrome.tabs.get(targetTabId), signal);
+        this.throwIfAborted(signal);
+        if (!tab.url || !RakutenUtils.isRakutenSecurities(tab.url) ||
+            (tab.pendingUrl && !RakutenUtils.isRakutenSecurities(tab.pendingUrl))) {
+          return {
+            success: false,
+            error: toActionableErrorMessage('楽天証券のタブではありません'),
+            code: 'not-rakuten-tab'
+          };
+        }
         await raceWithAbort(this.reloadTabAndWait(targetTabId), signal);
         this.throwIfAborted(signal);
         // 再読み込み後、再度疎通確認
@@ -181,7 +191,7 @@ export class DownloadStepExecutor {
 
       return {
         success: true,
-        message: 'すべてのCSVダウンロードが完了しました'
+        message: '保存を開始しました'
       };
 
     } catch (error) {
@@ -307,10 +317,7 @@ export class DownloadStepExecutor {
       }
     }
 
-    return {
-      success: true,
-      message: `${description}のCSVダウンロードが完了しました`
-    };
+    return { success: true };
   }
 
   private async executeStepsOnce(

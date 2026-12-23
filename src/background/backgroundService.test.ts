@@ -204,10 +204,10 @@ describe('backgroundService characterization', () => {
       })
     })
 
-    it('各ステップ成功時は完了メッセージを返しグルーピング通りに content script を呼ぶ', async () => {
+    it('各ステップ成功時は保存開始を返しグルーピング通りに content script を呼ぶ', async () => {
       await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(112))
       const response = (await downloadRequest(112, ['dividend'])) as DownloadResponse
-      expect(response).toEqual({ success: true, message: 'すべてのCSVダウンロードが完了しました' })
+      expect(response).toMatchObject({ success: true, message: expect.stringMatching(/保存.*開始/) })
 
       const calls = vi.mocked(chrome.tabs.sendMessage).mock.calls.filter(call => (call[1] as ChromeMessage).action !== 'check-csv-download-step')
       // 接続確認(1) + 4ステップグループ = 5回

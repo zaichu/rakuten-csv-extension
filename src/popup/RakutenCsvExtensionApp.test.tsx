@@ -189,13 +189,13 @@ describe('RakutenCsvExtensionApp ダウンロード実行', () => {
     fireEvent.click(screen.getByRole('button', { name: /CSV ダウンロード \(1件\)/ }))
   }
 
-  it('成功すると選択が消えて完了表示になる', async () => {
-    mockSendMessage.mockResolvedValue({ success: true, message: '完了' })
+  it('成功すると選択が消えて保存開始を通知する', async () => {
+    mockSendMessage.mockResolvedValue({ success: true })
     render(<RakutenCsvExtensionApp />)
     selectDividend()
     clickDownload()
 
-    expect(await screen.findByText('完了')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/保存.*開始/)
     await waitFor(() => {
       expect(screen.getByRole('checkbox', { name: /配当金・分配金/ })).not.toBeChecked()
     })
@@ -221,7 +221,7 @@ describe('RakutenCsvExtensionApp ダウンロード実行', () => {
     expect(screen.getByRole('checkbox', { name: /配当金・分配金/ })).toBeChecked()
   })
 
-  it('実行中は進捗が出て終わると完了表示になる', async () => {
+  it('実行中は進捗が出て応答後に保存開始を通知する', async () => {
     let resolveSend!: (value: unknown) => void
     mockSendMessage.mockImplementation(
       () =>
@@ -238,7 +238,7 @@ describe('RakutenCsvExtensionApp ダウンロード実行', () => {
     await act(async () => {
       resolveSend({ success: true, message: '完了' })
     })
-    expect(await screen.findByText('完了')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/保存.*開始/)
   })
 
   it('楽天証券を開く操作でトップページを開く', () => {

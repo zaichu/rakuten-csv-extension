@@ -410,6 +410,22 @@ describe('downloadStepExecutor のステップ実行結果', () => {
     expect(response.success).toBe(true)
   })
 
+  it('保存ボタンのクリック後に通信が切れても再クリックや成功扱いをしない', async () => {
+    let attempts = 0
+    setTabsSendMessageImpl((_tabId, message, callback) => {
+      if (sentSteps(message).includes('download-csv')) {
+        attempts += 1
+        failWithChannelClosed(callback)
+        return
+      }
+      callback?.({ success: true })
+    })
+
+    const response = await createExecutor().executeDownloadRequest(downloadRequest())
+    expect(response).toMatchObject({ success: false, code: 'connection-failed' })
+    expect(attempts).toBe(1)
+  })
+
   it('content script の失敗理由を保持し、手順を再送しない', async () => {
     const executor = createExecutor()
     setTabsSendMessageImpl((_tabId, message, callback) => {
@@ -603,6 +619,7 @@ describe('取得キャンセル', () => {
 describe('コンテンツスクリプト不在時の再読み込み処理', () => {
   beforeEach(() => {
     silenceConsole()
+    vi.mocked(chrome.tabs.get).mockResolvedValue({ url: 'https://www.rakuten-sec.co.jp/' } as chrome.tabs.Tab)
   })
 
   afterEach(() => {
@@ -621,6 +638,19 @@ describe('コンテンツスクリプト不在時の再読み込み処理', () =
       }
     })
   }
+
+  it.each([
+    { url: 'https://example.com/?q=rakuten-sec.co.jp' },
+    { url: 'https://www.rakuten-sec.co.jp/', pendingUrl: 'https://example.com/' },
+  ])('登録後に他サイトへ移動したタブは再読み込みしない (%o)', async (tab) => {
+    vi.mocked(chrome.tabs.get).mockResolvedValueOnce(tab as chrome.tabs.Tab)
+    setTabsSendMessageImpl((_tabId, _message, callback) => failWithContentScriptMissing(callback))
+    setupReloadMock({ current: 0 })
+
+    const response = await createExecutor().executeDownloadRequest(downloadRequest())
+    expect(chrome.tabs.reload).not.toHaveBeenCalled()
+    expect(response).toMatchObject({ success: false, code: 'not-rakuten-tab' })
+  })
 
   it('接続エラーでタブを再読み込みし、再試行で成功する', async () => {
     vi.useFakeTimers()
