@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import type { DownloadResponse } from '../types'
+import type { ContentScriptResponse, DownloadResponse } from '../types'
 import { DownloadStepExecutor } from '../background/downloadStepExecutor'
 
 /**
@@ -27,7 +27,7 @@ export function resetTestDoubles(): void {
 export type TabsSendMessageImpl = (
   tabId: number,
   message: { action: string; payload?: Record<string, unknown> },
-  callback?: (response: DownloadResponse) => void
+  callback?: (response?: ContentScriptResponse) => void
 ) => void
 
 /** chrome.tabs.sendMessage の差し替え */
