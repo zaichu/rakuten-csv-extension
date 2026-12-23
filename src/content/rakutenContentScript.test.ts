@@ -247,24 +247,17 @@ describe('rakutenContentScript ステップ実行', () => {
       expect(res).toEqual({ success: false, error: 'ページ遷移のクリックに失敗しました', code: 'step-timeout', step: 'navigate-to-page' })
     })
 
-    it('download-csv はクリック失敗を返す', async () => {
-      const el = document.createElement('button')
-      el.id = 'csv'
-      document.body.appendChild(el)
-      makeInteractable(el)
-      vi.spyOn(DomUtils, 'safeClick').mockReturnValue(false)
-      const res = await singleStep('download-csv', { csvButton: '#csv' })
-      expect(res).toMatchObject({ success: false, step: 'download-csv' })
-    })
-
-    it('検索後に消えた保存ボタンはクリックしない', async () => {
+    it.each(['消失', '無効化'])('検索後に保存ボタンが%sしたら失敗を返しクリックしない', async (change) => {
+      vi.useFakeTimers()
       const button = document.createElement('button')
       document.body.appendChild(button)
       makeInteractable(button)
       const click = vi.spyOn(button, 'click')
       const pending = singleStep('download-csv', { csvButton: 'button' })
-      button.remove()
+      if (change === '消失') button.remove()
+      else button.disabled = true
       expect(await pending).toMatchObject({ success: false, step: 'download-csv' })
+      await vi.runAllTimersAsync()
       expect(click).not.toHaveBeenCalled()
     })
   })
@@ -447,34 +440,28 @@ describe('rakutenContentScript ステップ実行', () => {
   })
 
   describe('応答とクリックの順序', () => {
-    it('download-csv は1回クリックしてから応答を返す', async () => {
+    it('download-csv は成功を返してから1回だけクリックする', async () => {
+      vi.useFakeTimers()
       const el = document.createElement('button')
       el.id = 'csv'
       document.body.appendChild(el)
       makeInteractable(el)
+      const click = vi.spyOn(el, 'click')
 
-      const order: string[] = []
-      vi.spyOn(DomUtils, 'safeClick').mockImplementation(() => {
-        order.push('click')
-        return true
-      })
-
-      await sendMessage({
-        action: 'execute-csv-download-steps',
-        payload: { downloadSteps: ['download-csv'], selectors: { csvButton: '#csv' } },
-      } as unknown as ChromeMessage).then(() => {
-        order.push('response')
-      })
-
-      expect(order).toEqual(['click', 'response'])
+      const response = await singleStep('download-csv', { csvButton: '#csv' })
+      expect(response.success).toBe(true)
+      expect(click).not.toHaveBeenCalled()
+      await vi.runAllTimersAsync()
+      expect(click).toHaveBeenCalledTimes(1)
     })
 
-    it('クリック前に中止されたらCSVクリックを実行しない', async () => {
+    it.each(['応答前', '応答後'])('%sに中止されたらCSVクリックを実行しない', async (timing) => {
+      vi.useFakeTimers()
       const button = document.createElement('button')
       button.id = 'csv-cancel'
       document.body.appendChild(button)
       makeInteractable(button)
-      const safeClick = vi.spyOn(DomUtils, 'safeClick')
+      const click = vi.spyOn(button, 'click')
 
       const pending = sendMessage({
         action: 'execute-csv-download-steps',
@@ -484,12 +471,18 @@ describe('rakutenContentScript ステップ実行', () => {
           executionId: 'scheduled-click',
         },
       })
+      if (timing === '応答後') {
+        expect(await pending).toMatchObject({ success: true })
+      }
       await sendMessage({
         action: 'cancel-csv-download',
         payload: { executionId: 'scheduled-click' },
       })
-      expect(await pending).toMatchObject({ success: false, code: 'cancelled' })
-      expect(safeClick).not.toHaveBeenCalled()
+      if (timing === '応答前') {
+        expect(await pending).toMatchObject({ success: false, code: 'cancelled' })
+      }
+      await vi.runAllTimersAsync()
+      expect(click).not.toHaveBeenCalled()
     })
   })
 
