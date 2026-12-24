@@ -292,6 +292,53 @@ describe('次の要素の問い合わせ', () => {
     expect(chrome.tabs.reload).not.toHaveBeenCalled()
   })
 
+  it('要素待ちの途中でログイン画面が続いたら、上限を待たずに再ログインを求める', async () => {
+    const executor = createExecutor()
+    setTabsSendMessageImpl((_tabId, message, callback) => {
+      if (message.action === 'check-csv-download-step' && message.payload?.step === 'download-csv') {
+        callback?.({ success: false, code: 'login-required' })
+        return
+      }
+      callback?.({ success: true })
+    })
+    const pending = executor.executeDownloadRequest(downloadRequest())
+    await vi.advanceTimersByTimeAsync(2000)
+    expect((await pending).code).toBe('login-required')
+  })
+
+  it('ログイン画面の応答のあと次の応答が遅れただけなら取得を続ける', async () => {
+    const executor = createExecutor()
+    let queries = 0
+    setTabsSendMessageImpl((_tabId, message, callback) => {
+      if (message.action === 'check-csv-download-step' && message.payload?.step === 'download-csv') {
+        queries += 1
+        if (queries === 1) callback?.({ success: false, code: 'login-required' })
+        else setTimeout(() => callback?.({ success: true }), 1200)
+        return
+      }
+      callback?.({ success: true })
+    })
+    const pending = executor.executeDownloadRequest(downloadRequest())
+    await vi.advanceTimersByTimeAsync(3000)
+    expect((await pending).success).toBe(true)
+  })
+
+  it('ログイン画面を一瞬通っただけなら取得を続ける', async () => {
+    const executor = createExecutor()
+    const startedAt = Date.now()
+    setTabsSendMessageImpl((_tabId, message, callback) => {
+      if (message.action === 'check-csv-download-step' && message.payload?.step === 'download-csv') {
+        const elapsed = Date.now() - startedAt
+        callback?.(elapsed < 500 ? { success: false, code: 'login-required' } : { success: elapsed > 2500 })
+        return
+      }
+      callback?.({ success: true })
+    })
+    const pending = executor.executeDownloadRequest(downloadRequest())
+    await vi.advanceTimersByTimeAsync(3000)
+    expect((await pending).success).toBe(true)
+  })
+
   it('問い合わせが返らなくても重ね打ちの同時滞留は上限以内で30秒で失敗する', async () => {
     const executor = createExecutor()
     const queriedAt: number[] = []

@@ -355,6 +355,47 @@ describe('backgroundService characterization', () => {
       ).toBe(true)
     })
 
+    it('実行中のタブへの重複依頼は断り、終われば受け付ける', async () => {
+      await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(603))
+      let release: ((response: DownloadResponse) => void) | undefined
+      setTabsSendMessageImpl((_tabId, message, callback) => {
+        if (message.action === 'execute-csv-download-steps' && !release) {
+          release = callback as (response: DownloadResponse) => void
+          return
+        }
+        callback?.({ success: true })
+      })
+      const first = downloadRequestWithExecutionId(603, ['assetbalance'], 'popup-first')
+      await vi.waitFor(() => expect(release).toBeDefined())
+
+      const second = (await downloadRequestWithExecutionId(603, ['assetbalance'], 'popup-second')) as DownloadResponse
+      expect(second.code).toBe('already-running')
+
+      release?.({ success: true })
+      expect(((await first) as DownloadResponse).success).toBe(true)
+      const third = (await downloadRequestWithExecutionId(603, ['assetbalance'], 'popup-third')) as DownloadResponse
+      expect(third.success).toBe(true)
+    })
+
+    it('証券アプリからの取得が使っているタブへの依頼は断る', async () => {
+      await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(604))
+      const service = (globalThis as unknown as {
+        rakutenCsvService: { getExternalRequestHandler(): { isUsingTab(tabId: number): boolean } }
+      }).rakutenCsvService
+      vi.spyOn(service.getExternalRequestHandler(), 'isUsingTab').mockImplementation((tabId) => tabId === 604)
+      const response = (await downloadRequestWithExecutionId(604, ['assetbalance'], 'popup-external')) as DownloadResponse
+      expect(response.code).toBe('already-running')
+    })
+
+    it('起動直後でタブの一覧が空でも、開いているURLを見て取得する', async () => {
+      vi.mocked(chrome.tabs.get).mockResolvedValue({
+        id: 605, url: 'https://member.rakuten-sec.co.jp/app/',
+      } as chrome.tabs.Tab)
+      setTabsSendMessageImpl((_tabId, _message, callback) => callback?.({ success: true }))
+      const response = (await downloadRequestWithExecutionId(605, ['assetbalance'], 'popup-restart')) as DownloadResponse
+      expect(response.success).toBe(true)
+    })
+
     it('種類の完了ごとに進捗を返す', async () => {
       await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(602))
       let executeCount = 0

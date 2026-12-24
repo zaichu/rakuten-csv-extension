@@ -5,6 +5,7 @@
  */
 
 import type {
+  CheckCsvDownloadStepInstruction,
   ChromeMessage,
   CsvDownloadType,
   DownloadResponse,
@@ -26,6 +27,8 @@ import { raceWithAbort } from './raceWithAbort';
 export interface ExternalRequestHandlerConfig {
   /** CSVダウンロード手順の実行（DownloadStepExecutorそのもの） */
   readonly downloadRunner: DownloadStepExecutor;
+  /** ポップアップからの取得が使っているタブか */
+  readonly isTabBusy?: (tabId: number) => boolean;
   /** 接続を許可するオリジンのマッチパターン（既定は manifest の externally_connectable） */
   readonly allowedOrigins?: readonly string[];
   /** ログイン完了を待つ最大時間(ms) */
@@ -158,6 +161,7 @@ function isCsvDownloadType(value: unknown): value is CsvDownloadType {
  */
 export class ExternalRequestHandler {
   private readonly downloadRunner: DownloadStepExecutor;
+  private readonly isTabBusy: (tabId: number) => boolean;
   private readonly allowedOrigins?: readonly string[];
   private readonly loginWaitTimeoutMs: number;
   private readonly loginPollIntervalMs: number;
@@ -167,15 +171,22 @@ export class ExternalRequestHandler {
 
   /** 実行中の取得（同時に1件だけ。新しい依頼は前の取得を中止してやり直す） */
   private active: ActiveFetch | null = null;
+  /** 前の取得が開いたタブの後片付け。閉じる途中のタブを次の取得が選ばないよう、終わるまで待つ */
+  private closing: Promise<unknown> = Promise.resolve();
 
   constructor(config: ExternalRequestHandlerConfig) {
     this.downloadRunner = config.downloadRunner;
+    this.isTabBusy = config.isTabBusy ?? (() => false);
     this.allowedOrigins = config.allowedOrigins;
     this.loginWaitTimeoutMs = config.loginWaitTimeoutMs ?? DEFAULT_LOGIN_WAIT_TIMEOUT_MS;
     this.loginPollIntervalMs = config.loginPollIntervalMs ?? DEFAULT_LOGIN_POLL_INTERVAL_MS;
     this.loginStateQueryTimeoutMs = config.loginStateQueryTimeoutMs ?? DEFAULT_LOGIN_STATE_QUERY_TIMEOUT_MS;
     this.tabLoadTimeoutMs = config.tabLoadTimeoutMs ?? DEFAULT_TAB_LOAD_TIMEOUT_MS;
     this.interceptTimeoutMs = config.interceptTimeoutMs ?? 30_000;
+  }
+
+  isUsingTab(tabId: number): boolean {
+    return this.active?.rakutenTabId === tabId;
   }
 
   /**
@@ -234,7 +245,7 @@ export class ExternalRequestHandler {
             // 使うかもしれないあいだは閉じない）。
             const current = this.active;
             if (current == null || (current.rakutenTabId !== undefined && current.rakutenTabId !== tabId)) {
-              void chrome.tabs.remove(tabId).catch(() => undefined);
+              void this.closeCreatedTab(tabId);
             }
             return;
           }
@@ -274,8 +285,24 @@ export class ExternalRequestHandler {
     }
     const tabId = previous.createdTabId;
     if (tabId !== undefined) {
-      void chrome.tabs.remove(tabId).catch(() => undefined);
+      void this.closeCreatedTab(tabId);
     }
+  }
+
+  /** 取得用に開いたタブを閉じる。楽天証券以外へ移ったタブは、別の用途に使われているので残す */
+  private closeCreatedTab(tabId: number): Promise<unknown> {
+    const close = async (): Promise<void> => {
+      try {
+        const { url, pendingUrl } = await chrome.tabs.get(tabId);
+        if ([url, pendingUrl].every((current) => !current || RakutenUtils.isRakutenSecurities(current))) {
+          await chrome.tabs.remove(tabId);
+        }
+      } catch {
+        // 既に閉じられたタブは無視する
+      }
+    };
+    this.closing = Promise.all([this.closing, close()]);
+    return this.closing;
   }
 
   /**
@@ -322,7 +349,7 @@ export class ExternalRequestHandler {
       // 閉じた画面への送信は無視する
     }
     if (session.createdTabId !== undefined) {
-      await chrome.tabs.remove(session.createdTabId).catch(() => undefined);
+      await this.closeCreatedTab(session.createdTabId);
     }
     await this.focusTab(port.sender?.tab as chrome.tabs.Tab).catch(() => undefined);
   }
@@ -427,7 +454,7 @@ export class ExternalRequestHandler {
       timings.push({ stage: 'total', durationMs: Date.now() - totalStart });
     };
 
-    const tabId = await this.raceWithCancel(session, this.ensureRakutenTab(onTabCreated));
+    const tabId = await this.raceWithCancel(session, this.ensureRakutenTab(session, onTabCreated));
     recordStage('tab-preparation');
     if (tabId === undefined) {
       recordTotal();
@@ -440,8 +467,16 @@ export class ExternalRequestHandler {
       };
     }
 
-    this.watchExistingTab(session, tabId);
     this.throwIfCancelled(session);
+    if (this.isTabBusy(tabId)) {
+      return {
+        type: 'result',
+        csvs,
+        failures: session.kinds.map((kind) => ({ kind, reason: toActionableErrorMessage(undefined, 'already-running'), code: 'already-running' })),
+        timings,
+      };
+    }
+    this.watchExistingTab(session, tabId);
 
     const loggedIn = await this.waitForLogin(tabId, notify, session);
     recordStage('login-wait');
@@ -472,6 +507,13 @@ export class ExternalRequestHandler {
       } else {
         failures.push({ kind, reason: outcome.reason, code: outcome.code });
         notify({ type: 'progress', state: 'failed', kind, reason: outcome.reason });
+        if (outcome.code === 'login-required') {
+          for (const rest of session.kinds.slice(index + 1)) {
+            failures.push({ kind: rest, reason: outcome.reason, code: outcome.code });
+            notify({ type: 'progress', state: 'failed', kind: rest, reason: outcome.reason });
+          }
+          break;
+        }
       }
     }
 
@@ -703,8 +745,13 @@ export class ExternalRequestHandler {
   /**
    * 楽天証券のタブを用意する
    */
-  private async ensureRakutenTab(onTabCreated: (tabId: number) => void): Promise<number | undefined> {
-    const existing = await this.findRakutenTab();
+  private async ensureRakutenTab(
+    session: ActiveFetch,
+    onTabCreated: (tabId: number) => void
+  ): Promise<number | undefined> {
+    await this.closing;
+    const existing = await this.findRakutenTab(session.kinds);
+    this.throwIfCancelled(session);
     if (existing?.id !== undefined) {
       await this.focusTab(existing);
       return existing.id;
@@ -720,10 +767,28 @@ export class ExternalRequestHandler {
     return tab.id;
   }
 
-  private async findRakutenTab(): Promise<chrome.tabs.Tab | undefined> {
+  private async findRakutenTab(kinds: readonly CsvDownloadType[]): Promise<chrome.tabs.Tab | undefined> {
     const tabs = await chrome.tabs.query({ url: RakutenUtils.TAB_URL_PATTERN });
-    const tab = tabs.find((candidate) => candidate.active) ?? tabs[0];
-    return tab;
+    let candidates = tabs;
+    if (tabs.length > 1) {
+      const hasMenu = await Promise.all(tabs.map((tab) => this.hasDownloadMenu(tab, kinds[0])));
+      const loggedIn = tabs.filter((_, index) => hasMenu[index]);
+      candidates = loggedIn.length > 0 ? loggedIn : tabs;
+    }
+    return candidates.find((candidate) => candidate.active) ?? candidates[0];
+  }
+
+  /** 公開ページにもログイン画面の特徴はないため、取得対象のメニューの有無でログイン済みのタブを見分ける */
+  private async hasDownloadMenu(tab: chrome.tabs.Tab, kind: CsvDownloadType): Promise<boolean> {
+    if (tab.id === undefined) {
+      return false;
+    }
+    const message: CheckCsvDownloadStepInstruction = {
+      action: 'check-csv-download-step',
+      payload: { step: 'navigate-to-page', selectors: CSV_DOWNLOAD_CONFIGS[kind].selectors },
+    };
+    const response = await this.sendToContentScript(tab.id, message);
+    return (response as DownloadResponse | undefined)?.success === true;
   }
 
   private async focusTab(tab: chrome.tabs.Tab): Promise<void> {

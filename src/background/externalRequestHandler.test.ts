@@ -225,6 +225,7 @@ describe('externalRequestHandler', () => {
     vi.mocked(chrome.tabs.query).mockResolvedValue([
       { id: TARGET_TAB_ID, windowId: 3, active: true, url: RAKUTEN_URL } as chrome.tabs.Tab,
     ])
+    vi.mocked(chrome.tabs.get).mockResolvedValue({ id: TARGET_TAB_ID, url: RAKUTEN_URL } as chrome.tabs.Tab)
     setTabsUpdateImpl()
     setTabsSendMessageImpl((_tabId, message, callback) => {
       if (message.action === 'check-login-state') {
@@ -371,6 +372,137 @@ describe('externalRequestHandler', () => {
         expect(chrome.windows.update).toHaveBeenLastCalledWith(8, { focused: true })
       }
     )
+
+    it.each([
+      ['取得後', { url: 'https://example.com/form' }],
+      ['取得後（移動中）', { url: RAKUTEN_URL, pendingUrl: 'https://example.com/form' }],
+      ['取得後（楽天証券へ戻る途中）', { url: 'https://example.com/form', pendingUrl: RAKUTEN_URL }],
+      ['中止後', { url: 'https://example.com/form' }],
+    ])('%sも、別のサイトへ移った取得用タブは閉じない', async (when, tab) => {
+      vi.mocked(chrome.tabs.query).mockResolvedValue([])
+      vi.mocked(chrome.tabs.create).mockImplementation((_properties, callback) => {
+        callback?.({ id: TARGET_TAB_ID, windowId: 3 } as chrome.tabs.Tab)
+        return undefined as never
+      })
+      vi.mocked(chrome.tabs.onUpdated.addListener).mockImplementationOnce((listener) => {
+        queueMicrotask(() => listener(TARGET_TAB_ID, { status: 'complete' }, {} as chrome.tabs.Tab))
+      })
+      vi.mocked(chrome.tabs.get).mockResolvedValue({ id: TARGET_TAB_ID, ...tab } as chrome.tabs.Tab)
+      const { handler, runner } = createHandler()
+      const { port, posted, listeners, disconnectListeners } = createPort(ALLOWED_ORIGIN)
+      if (when === '中止後') {
+        const { waitForBlock } = mockBlockingDownload(handler, runner, ['assetbalance'])
+        handler.handleConnection(port)
+        listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+        await waitForBlock()
+        disconnectListeners[0]()
+      } else {
+        handler.handleConnection(port)
+        listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+        await waitForMessage(posted, isResult)
+      }
+      await waitUntil(() => vi.mocked(chrome.windows.update).mock.calls.length > 0)
+      expect(chrome.tabs.get).toHaveBeenCalledWith(TARGET_TAB_ID)
+      expect(chrome.tabs.remove).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('楽天証券のタブの選び方', () => {
+    it('やり直しでは、前の取得が開いたタブを閉じ終えてから探す', async () => {
+      let opened: number[] = []
+      let nextId = 10
+      vi.mocked(chrome.tabs.query).mockImplementation(async () =>
+        opened.map((id) => ({ id, windowId: 3, url: RAKUTEN_URL }) as chrome.tabs.Tab)
+      )
+      vi.mocked(chrome.tabs.create).mockImplementation((_properties, callback) => {
+        const id = nextId++
+        opened.push(id)
+        callback?.({ id, windowId: 3 } as chrome.tabs.Tab)
+        return undefined as never
+      })
+      vi.mocked(chrome.tabs.onUpdated.addListener).mockImplementation((listener) => {
+        queueMicrotask(() => opened.forEach((id) => listener(id, { status: 'complete' }, {} as chrome.tabs.Tab)))
+      })
+      vi.mocked(chrome.tabs.get).mockImplementation(async (id) => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        return { id, url: RAKUTEN_URL } as chrome.tabs.Tab
+      })
+      vi.mocked(chrome.tabs.remove as (tabId: number) => Promise<void>).mockImplementation(async (id) => {
+        opened = opened.filter((current) => current !== id)
+      })
+      const { handler, runner } = createHandler()
+      const { waitForBlock, release } = mockBlockingDownload(handler, runner, ['assetbalance'])
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitForBlock()
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      expect(result.csvs.map(({ kind }) => kind)).toEqual(['dividend'])
+      expect(vi.mocked(runner.executeDownloadRequest).mock.lastCall?.[0].payload.tabId).toBe(11)
+      release()
+    })
+
+    it('メニューの確認中に依頼元が閉じたら、楽天証券のタブを前面に出さない', async () => {
+      vi.mocked(chrome.tabs.query).mockResolvedValue([
+        { id: 41, windowId: 3, url: RAKUTEN_URL },
+        { id: TARGET_TAB_ID, windowId: 3, url: RAKUTEN_URL },
+      ] as chrome.tabs.Tab[])
+      let answer: (() => void) | undefined
+      setTabsSendMessageImpl((tabId, _message, callback) => {
+        if (tabId === TARGET_TAB_ID) answer = () => callback?.({ success: true })
+        else callback?.({ success: false })
+      })
+      const { handler } = createHandler()
+      const { port, listeners, disconnectListeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+      await waitUntil(() => answer !== undefined)
+      disconnectListeners[0]()
+      answer?.()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(chrome.tabs.update).not.toHaveBeenCalledWith(TARGET_TAB_ID, { active: true })
+    })
+
+    it('複数あるときは取得対象のメニューがあるタブを使う', async () => {
+      vi.mocked(chrome.tabs.query).mockResolvedValue([
+        { id: 41, windowId: 3, active: true, url: 'https://www.rakuten-sec.co.jp/' },
+        { id: TARGET_TAB_ID, windowId: 3, active: false, url: RAKUTEN_URL },
+      ] as chrome.tabs.Tab[])
+      setTabsSendMessageImpl((tabId, message, callback) => {
+        callback?.(message.action === 'check-login-state'
+          ? { success: true, loggedIn: true }
+          : { success: tabId === TARGET_TAB_ID })
+      })
+      const { handler, runner } = createHandler()
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+
+      expect((await waitForMessage<FetchLatestCsvResult>(posted, isResult)).csvs).toHaveLength(1)
+      expect(vi.mocked(runner.executeDownloadRequest).mock.calls[0][0].payload.tabId).toBe(TARGET_TAB_ID)
+    })
+
+    it('ポップアップからの取得が使っているタブでは始めない', async () => {
+      const executor = createDownloadExecutor()
+      const execute = vi.spyOn(executor, 'executeDownloadRequest')
+      const handler = new ExternalRequestHandler({
+        downloadRunner: executor,
+        allowedOrigins: ALLOWED_PATTERNS,
+        isTabBusy: (tabId) => tabId === TARGET_TAB_ID,
+      })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['dividend', 'assetbalance'] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      expect(result.failures.map(({ kind, code }) => [kind, code])).toEqual([
+        ['dividend', 'already-running'],
+        ['assetbalance', 'already-running'],
+      ])
+      expect(execute).not.toHaveBeenCalled()
+    })
   })
 
   describe('取得の実行', () => {
@@ -519,6 +651,23 @@ describe('externalRequestHandler', () => {
         reason: 'CSVの取得に失敗しました。楽天証券のタブを開いたまま、もう一度お試しください。',
       })
       expect(result.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
+    })
+
+    it('途中でログインが切れたら、残りの種類を試さずに終える', async () => {
+      const { handler, executed } = createHandler({
+        dividend: { success: false, error: 'ログインが完了しませんでした', code: 'login-required' },
+      })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance', 'dividend', 'mutualfund'] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      expect(executed).toEqual(['assetbalance', 'dividend'])
+      expect(result.csvs.map(({ kind }) => kind)).toEqual(['assetbalance'])
+      expect(result.failures.map(({ kind, code }) => [kind, code])).toEqual([
+        ['dividend', 'login-required'],
+        ['mutualfund', 'login-required'],
+      ])
     })
 
     it('実行中に同じ種類の依頼が来たら前の手順の終了を待たずに始まる', async () => {
