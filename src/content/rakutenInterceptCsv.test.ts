@@ -13,6 +13,7 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
 
   afterEach(() => {
     disarm()
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -46,6 +47,44 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
 
     expect(isArmed()).toBe(true)
     disarm('new-run')
+  })
+
+  it('CSVの応答待ちでも通常のリンクとフォーム送信を妨げない', () => {
+    vi.useFakeTimers()
+    const fetchSpy = vi.fn(() => new Promise<Response>(() => {}))
+    vi.stubGlobal('fetch', fetchSpy)
+    const submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => {})
+    document.body.innerHTML = '<form action="/csv"></form><a href="#next"></a><form></form>'
+    const [csv, other] = document.querySelectorAll('form')
+    const link = document.querySelector('a')!
+    arm('pending')
+    csv.submit()
+
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    const send = new Event('submit', { bubbles: true, cancelable: true })
+    link.dispatchEvent(click)
+    other.dispatchEvent(send)
+    other.submit()
+
+    expect(click.defaultPrevented).toBe(false)
+    expect(send.defaultPrevented).toBe(false)
+    expect(submit).toHaveBeenCalledOnce()
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
+  it.each(['リンク', 'フォーム'])('前回の%sの遅延処理が新しい取得を横取りしない', async (target) => {
+    vi.useFakeTimers()
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    document.body.innerHTML = '<a href="/old"></a><form action="/old"></form>'
+    arm('old-run')
+    if (target === 'リンク') document.querySelector('a')!.click()
+    else document.querySelector('form')!.requestSubmit()
+    arm('new-run')
+    await vi.runAllTimersAsync()
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(isArmed()).toBe(true)
   })
 
   it('合図なしでは横取りしない', async () => {
@@ -433,6 +472,7 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
   })
 
   it('anchor の onclick が requestSubmit しても fetch は1回でフォーム要求を使う', async () => {
+    vi.useFakeTimers()
     const fetchSpy = vi.fn().mockResolvedValue(
       new Response(new ArrayBuffer(2), { status: 200, headers: { 'content-type': 'text/csv' } })
     )
@@ -456,8 +496,7 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
     document.body.appendChild(anchor)
 
     anchor.click()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await vi.runAllTimersAsync()
 
     expect(fetchSpy).toHaveBeenCalledTimes(1)
     const [url, options] = fetchSpy.mock.calls[0]
