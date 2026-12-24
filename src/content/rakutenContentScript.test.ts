@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { ChromeMessage, CsvDownloadStep, DownloadResponse } from '../types'
+import { CSV_DOWNLOAD_CONFIGS } from '../config/csvDownloadConfigs'
 import { RakutenUtils, DomUtils } from '../utils'
 import { silenceConsole, resetTestDoubles } from '../tests/fixtures'
 import { onExecute } from './rakutenContentScript'
@@ -128,15 +129,16 @@ describe('rakutenContentScript ステップ実行', () => {
       'download-csv': 'csvButton',
     } as const satisfies Record<CsvDownloadStep, string>
 
-    function addTarget() {
-      const el = document.createElement('button')
+    function addTarget(step: string) {
+      const el = document.createElement('input')
+      el.type = step === 'select-period' ? 'radio' : 'button'
       el.id = 'target'
       document.body.appendChild(el)
       makeInteractable(el)
     }
 
     it.each(Object.entries(stepToSelectorKey))('%s は対応欄だけで確認も実行も成功する', async (step, key) => {
-      addTarget()
+      addTarget(step)
       const check = await sendMessage({
         action: 'check-csv-download-step',
         payload: { step: step as CsvDownloadStep, selectors: { [key]: '#target' } },
@@ -147,7 +149,7 @@ describe('rakutenContentScript ステップ実行', () => {
     })
 
     it.each(Object.entries(stepToSelectorKey))('%s は対応欄が無いと確認も実行も失敗する', async (step, key) => {
-      addTarget()
+      addTarget(step)
       const others = Object.fromEntries(
         Object.entries(stepToSelectorKey)
           .filter(([, k]) => k !== key)
@@ -209,10 +211,22 @@ describe('rakutenContentScript ステップ実行', () => {
 
     it('select-period', async () => {
       const el = document.createElement('input')
+      el.type = 'radio'
       el.id = 'period'
       document.body.appendChild(el)
       const res = await singleStep('select-period', { periodRadio: '#period' })
       expect(res).toMatchObject({ success: true, message: 'ステップ群の実行が完了しました' })
+      expect(el.checked).toBe(true)
+    })
+
+    it('配当金はラベルから全期間を選択できる', async () => {
+      document.body.innerHTML = `
+        <label for="termCdAll" onclick="window.dispTermClick && dispTermClick('0')"></label>
+        <input type="radio" id="termCdAll">
+      `
+      const res = await singleStep('select-period', CSV_DOWNLOAD_CONFIGS.dividend.selectors)
+      expect(res.success).toBe(true)
+      expect(document.querySelector<HTMLInputElement>('#termCdAll')?.checked).toBe(true)
     })
 
     it('display-data', async () => {
@@ -263,6 +277,23 @@ describe('rakutenContentScript ステップ実行', () => {
   })
 
   describe('requireInteractable の使い分け', () => {
+    it.each(['display-data', 'download-csv'] as const)('%s は先頭が非表示でも次のボタンを検出して押す', async (step) => {
+      vi.useFakeTimers()
+      document.body.innerHTML = '<button hidden></button><button></button>'
+      const [hidden, visible] = document.querySelectorAll('button')
+      makeInteractable(visible)
+      const hiddenClick = vi.spyOn(hidden, 'click')
+      const visibleClick = vi.spyOn(visible, 'click')
+      const selectors = { displayButton: 'button', csvButton: 'button' }
+      const check = await sendMessage({ action: 'check-csv-download-step', payload: { step, selectors } })
+      expect(check.success).toBe(true)
+      const result = await singleStep(step, selectors)
+      await vi.runAllTimersAsync()
+      expect(result.success).toBe(true)
+      expect(hiddenClick).not.toHaveBeenCalled()
+      expect(visibleClick).toHaveBeenCalledOnce()
+    })
+
     it('navigate系は非表示要素でも即時成功する', async () => {
       const el = document.createElement('a')
       el.id = 'menu-link'
@@ -394,8 +425,36 @@ describe('rakutenContentScript ステップ実行', () => {
       })
     })
 
+    it.each(['dividend', 'domesticstock'] as const)('%s で当月のままなら表示も保存もせず期間選択で失敗する', async (kind) => {
+      vi.useFakeTimers()
+      const id = kind === 'dividend' ? 'termCdAll' : 'termCdALL'
+      document.body.innerHTML = `
+        <input type="radio" name="period" checked>
+        <label for="${id}" onclick="window.dispTermClick && dispTermClick('0')"></label>
+        <input type="radio" name="period" id="${id}" disabled>
+        <button id="display"></button><button id="csv"></button>
+      `
+      const [display, csv] = document.querySelectorAll('button')
+      makeInteractable(display)
+      makeInteractable(csv)
+      const displayClick = vi.spyOn(display, 'click')
+      const csvClick = vi.spyOn(csv, 'click')
+      const res = await sendMessage({
+        action: 'execute-csv-download-steps',
+        payload: {
+          downloadSteps: ['select-period', 'display-data', 'download-csv'],
+          selectors: { periodRadio: CSV_DOWNLOAD_CONFIGS[kind].selectors.periodRadio, displayButton: '#display', csvButton: '#csv' },
+        },
+      })
+      await vi.runAllTimersAsync()
+      expect(res).toMatchObject({ success: false, step: 'select-period' })
+      expect(displayClick).not.toHaveBeenCalled()
+      expect(csvClick).not.toHaveBeenCalled()
+    })
+
     it('同一ページ内の連続ステップが成功する', async () => {
       const period = document.createElement('input')
+      period.type = 'radio'
       period.id = 'period'
       document.body.appendChild(period)
       const csv = document.createElement('button')

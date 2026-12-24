@@ -28,7 +28,6 @@ const RESULT_TYPE = CSV_INTERCEPT_RESULT_TYPE;
 
 let armed = false;
 let currentNonce: string | undefined;
-let intercepted = false;
 let originals: {
   formSubmit: (this: HTMLFormElement) => void;
   formRequestSubmit: (this: HTMLFormElement, submitter?: HTMLElement | null) => void;
@@ -48,7 +47,6 @@ let submitListener: ((event: Event) => void) | undefined;
 let clickListener: ((event: MouseEvent) => void) | undefined;
 let navigationListener: ((event: { destination?: { url?: string }; preventDefault?: () => void; canIntercept?: boolean }) => void) | undefined;
 let pendingRequestType: 'form-submit' | 'requestSubmit' = 'form-submit';
-let submitScheduled = false;
 
 function isArmed(): boolean {
   return armed;
@@ -124,10 +122,10 @@ async function runFetch(
   body: BodyInit | undefined,
   nonce: string | undefined
 ): Promise<void> {
-  if (intercepted) {
+  if (!armed || currentNonce !== nonce) {
     return;
   }
-  intercepted = true;
+  disarm(nonce);
   const upperMethod = method.toUpperCase();
   let status: number | undefined;
   let contentType = '';
@@ -171,8 +169,6 @@ async function runFetch(
       },
       nonce
     );
-  } finally {
-    disarm(nonce);
   }
 }
 
@@ -223,15 +219,13 @@ function patchSubmitListener(): void {
     const submitter = (event as SubmitEvent).submitter as HTMLElement | null;
     const requestType = pendingRequestType;
     pendingRequestType = 'form-submit';
-    submitScheduled = true;
+    const nonce = currentNonce;
     queueMicrotask(() => {
-      if (intercepted) {
-        submitScheduled = false;
+      if (!armed || currentNonce !== nonce) {
         return;
       }
       const request = buildRequest(form, submitter);
-      void runFetch(requestType, request.url, request.method, request.body, currentNonce);
-      submitScheduled = false;
+      void runFetch(requestType, request.url, request.method, request.body, nonce);
     });
   };
   document.addEventListener('submit', submitListener, true);
@@ -259,15 +253,16 @@ function patchClickListener(): void {
     }
     event.preventDefault();
     const href = target.href;
+    const nonce = currentNonce;
     const tryFetchAnchor = (attempts: number): void => {
-      if (intercepted || submitScheduled) {
+      if (!armed || currentNonce !== nonce) {
         return;
       }
       if (attempts < 5) {
         setTimeout(() => tryFetchAnchor(attempts + 1), 0);
         return;
       }
-      void runFetch('anchor', href, 'GET', undefined, currentNonce);
+      void runFetch('anchor', href, 'GET', undefined, nonce);
     };
     setTimeout(() => tryFetchAnchor(0), 0);
   };
@@ -395,7 +390,7 @@ function patchNavigation(): void {
     const nav = (window as { navigation?: { addEventListener?: (type: string, cb: unknown) => void } }).navigation;
     if (nav?.addEventListener) {
       navigationListener = (event) => {
-        if (!armed || intercepted) {
+        if (!armed) {
           return;
         }
         const url = (event as { destination?: { url?: string } }).destination?.url;
@@ -448,12 +443,10 @@ export function disarm(nonce?: string): void {
   }
 
   armed = false;
-  intercepted = false;
   currentNonce = undefined;
   originals = undefined;
   submitListener = undefined;
   clickListener = undefined;
-  submitScheduled = false;
   pendingRequestType = 'form-submit';
 }
 
@@ -488,7 +481,6 @@ export function arm(nonce?: string): void {
   patchNavigation();
 
   armed = true;
-  intercepted = false;
   currentNonce = nonce;
 
   window.postMessage({ type: CSV_INTERCEPT_ARMED_TYPE, nonce }, window.location.origin);

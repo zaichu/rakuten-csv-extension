@@ -169,8 +169,10 @@ class RakutenCsvExtension {
   ): { element: Element; selector: string } | null {
     const selectors = selectorGroup.split(',').map((s) => s.trim());
     for (const selector of selectors) {
-      const element = document.querySelector(selector);
-      if (element && (!requireInteractable || DomUtils.isElementInteractable(element))) {
+      const element = requireInteractable
+        ? Array.from(document.querySelectorAll(selector)).find(DomUtils.isElementInteractable)
+        : document.querySelector(selector);
+      if (element) {
         return { element, selector };
       }
     }
@@ -477,7 +479,14 @@ class RakutenCsvExtension {
     this.throwIfAborted(signal);
 
     if (step !== 'download-csv') {
-      return this.clickElementSafely(element, actionName, selector);
+      const result = this.clickElementSafely(element, actionName, selector);
+      if (step === 'select-period' && result.success) {
+        const radio = element instanceof HTMLLabelElement ? element.control : element;
+        if (!(radio instanceof HTMLInputElement) || radio.type !== 'radio' || !radio.isConnected || !radio.checked) {
+          return { success: false, error: '全期間を選択できませんでした' };
+        }
+      }
+      return result;
     }
     if (!element.isConnected || !DomUtils.isElementInteractable(element)) {
       return { success: false, error: `${actionName}の要素が見つかりません`, code: 'element-timeout' };
