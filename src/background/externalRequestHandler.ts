@@ -172,7 +172,7 @@ export class ExternalRequestHandler {
   /** 実行中の取得（同時に1件だけ。新しい依頼は前の取得を中止してやり直す） */
   private active: ActiveFetch | null = null;
   /** 前の取得が開いたタブの後片付け。閉じる途中のタブを次の取得が選ばないよう、終わるまで待つ */
-  private closing: Promise<unknown> = Promise.resolve();
+  private closing: Promise<void> = Promise.resolve();
 
   constructor(config: ExternalRequestHandlerConfig) {
     this.downloadRunner = config.downloadRunner;
@@ -301,7 +301,7 @@ export class ExternalRequestHandler {
         // 既に閉じられたタブは無視する
       }
     };
-    this.closing = Promise.all([this.closing, close()]);
+    this.closing = Promise.all([this.closing, close()]).then(() => undefined);
     return this.closing;
   }
 
