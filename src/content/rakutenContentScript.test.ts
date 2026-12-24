@@ -102,6 +102,15 @@ describe('rakutenContentScript ステップ実行', () => {
       expect(safeClick).not.toHaveBeenCalled()
     })
 
+    it('要素がなくログイン画面ならログイン切れを返す', async () => {
+      document.body.innerHTML = '<input type="password">'
+      const response = await sendMessage({
+        action: 'check-csv-download-step',
+        payload: { step: 'download-csv', selectors: { csvButton: '#missing' } },
+      })
+      expect(response).toMatchObject({ success: false, code: 'login-required' })
+    })
+
     it('要素がなければ待たずに未検出を返す', async () => {
       const res = await sendMessage({
         action: 'check-csv-download-step',

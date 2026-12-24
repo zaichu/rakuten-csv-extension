@@ -185,6 +185,9 @@ class RakutenCsvExtension {
     const selector = definition ? selectors[definition.selectorKey] : undefined;
     const requireInteractable = definition?.requireInteractable ?? false;
     const found = Boolean(selector && this.findMatchingElement(selector, requireInteractable));
+    if (!found && this.isLoginScreen()) {
+      return { success: false, documentId: this.documentId, code: 'login-required' };
+    }
     return { success: found, documentId: this.documentId };
   }
 

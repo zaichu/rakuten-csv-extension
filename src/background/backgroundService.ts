@@ -14,7 +14,7 @@ import type {
   BackgroundMessage,
   ExtensionUpdatedMessage
 } from '../types';
-import { RakutenUtils } from '../utils';
+import { RakutenUtils, toActionableErrorMessage } from '../utils';
 import { DownloadStepExecutor } from './downloadStepExecutor';
 import { ExternalRequestHandler } from './externalRequestHandler';
 
@@ -26,7 +26,7 @@ class RakutenCsvBackgroundService {
 
   private readonly rakutenTabs = new Set<number>();
   private activeTabId: number | undefined;
-  private readonly popupDownloads = new Map<string, { controller: AbortController; completed: number; total: number }>();
+  private readonly popupDownloads = new Map<string, { tabId?: number; controller: AbortController; completed: number; total: number }>();
 
   private readonly downloadStepExecutor = new DownloadStepExecutor({
     hasRakutenTab: (tabId) => this.rakutenTabs.has(tabId),
@@ -34,7 +34,8 @@ class RakutenCsvBackgroundService {
   });
 
   private readonly externalRequestHandler = new ExternalRequestHandler({
-    downloadRunner: this.downloadStepExecutor
+    downloadRunner: this.downloadStepExecutor,
+    isTabBusy: (tabId) => this.isPopupUsingTab(tabId)
   });
 
   private constructor() {
@@ -219,10 +220,15 @@ class RakutenCsvBackgroundService {
    * CSVダウンロードリクエスト処理
    */
   private async handleCsvDownloadRequest(message: CsvDownloadMessage): Promise<DownloadResponse> {
+    const { tabId } = message.payload;
+    if (tabId !== undefined && (this.isPopupUsingTab(tabId) || this.externalRequestHandler.isUsingTab(tabId))) {
+      return { success: false, error: toActionableErrorMessage(undefined, 'already-running'), code: 'already-running' };
+    }
     const executionId =
       message.payload.executionId ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const controller = new AbortController();
     this.popupDownloads.set(executionId, {
+      tabId,
       controller,
       completed: 0,
       total: message.payload.selectedOptions.length,
@@ -246,6 +252,10 @@ class RakutenCsvBackgroundService {
     } finally {
       this.popupDownloads.delete(executionId);
     }
+  }
+
+  private isPopupUsingTab(tabId: number): boolean {
+    return [...this.popupDownloads.values()].some((download) => download.tabId === tabId);
   }
 
   private handlePopupCancel(executionId: string | undefined): { success: boolean } {

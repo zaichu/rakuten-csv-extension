@@ -44,7 +44,7 @@ export type StepGroup =
 type StepExecutionResponse = DownloadResponse & { readonly communicationFailed?: boolean };
 
 /** 要素問い合わせの結果。古いページの棄却はこの値に反映済み */
-type StepElementWaitResult = { readonly found: boolean; readonly documentId?: string };
+type StepElementWaitResult = { readonly found: boolean; readonly documentId?: string; readonly loginRequired?: boolean };
 
 /**
  * ステップごとの所要時間
@@ -90,6 +90,8 @@ export class DownloadStepExecutor {
   private readonly maxInFlightStepQueries = Math.ceil(this.elementQueryTimeout / this.elementPollInterval);
   // 入れ替わり中の無応答で止まらないよう、疎通確認にも要素の問い合わせと同じ上限を付ける
   private readonly connectionQueryTimeout = 2000;
+  // ログイン画面を一瞬通るだけの遷移を、ログイン切れと取り違えないための時間
+  private readonly loginScreenConfirmTime = 1000;
   // 表示更新中も旧CSVボタンが残るため、更新前の結果を保存しないよう表示直後に待つ
   private readonly displayUpdateSettleTime = 300;
 
@@ -133,7 +135,7 @@ export class DownloadStepExecutor {
       this.throwIfAborted(signal);
 
       // 楽天証券タブの確認
-      if (!this.tabState.hasRakutenTab(targetTabId)) {
+      if (!this.tabState.hasRakutenTab(targetTabId) && !(await raceWithAbort(this.isOnRakuten(targetTabId), signal))) {
         return {
           success: false,
           error: toActionableErrorMessage('楽天証券のタブではありません'),
@@ -145,10 +147,9 @@ export class DownloadStepExecutor {
       const connected = await raceWithAbort(this.checkContentScriptConnection(targetTabId), signal);
       this.throwIfAborted(signal);
       if (!connected) {
-        const tab = await raceWithAbort(chrome.tabs.get(targetTabId), signal);
+        const onRakuten = await raceWithAbort(this.isOnRakuten(targetTabId), signal);
         this.throwIfAborted(signal);
-        if (!tab.url || !RakutenUtils.isRakutenSecurities(tab.url) ||
-            (tab.pendingUrl && !RakutenUtils.isRakutenSecurities(tab.pendingUrl))) {
+        if (!onRakuten) {
           return {
             success: false,
             error: toActionableErrorMessage('楽天証券のタブではありません'),
@@ -207,6 +208,16 @@ export class DownloadStepExecutor {
       };
     } finally {
       signal?.removeEventListener('abort', cancelExecution);
+    }
+  }
+
+  private async isOnRakuten(tabId: number): Promise<boolean> {
+    try {
+      const { url, pendingUrl } = await chrome.tabs.get(tabId);
+      return RakutenUtils.isRakutenSecurities(url ?? '') &&
+        (!pendingUrl || RakutenUtils.isRakutenSecurities(pendingUrl));
+    } catch {
+      return false;
     }
   }
 
@@ -337,6 +348,16 @@ export class DownloadStepExecutor {
         this.waitForStepElement(tabId, steps[0], selectors, deadline, previousDocumentId, signal), signal
       );
       this.throwIfAborted(signal);
+      if (waited.loginRequired) {
+        return {
+          response: {
+            success: false,
+            error: 'ログインが完了しませんでした',
+            step: steps[0],
+            code: 'login-required'
+          }
+        };
+      }
       if (!waited.found) {
         return {
           response: undeliveredResult ?? {
@@ -437,6 +458,7 @@ export class DownloadStepExecutor {
     const inFlight = new Set<Promise<StepElementWaitResult>>();
     let found = false;
     let foundDocumentId: string | undefined;
+    let loginScreenSince: number | undefined;
     const sendQuery = (): Promise<StepElementWaitResult> => {
       const query = this.queryStepElement(tabId, instruction, deadline);
       inFlight.add(query);
@@ -445,6 +467,7 @@ export class DownloadStepExecutor {
           found = true;
           foundDocumentId = result.documentId;
         }
+        loginScreenSince = result.loginRequired ? loginScreenSince ?? Date.now() : undefined;
       }).finally(() => {
         inFlight.delete(query);
       });
@@ -452,6 +475,9 @@ export class DownloadStepExecutor {
     };
     while (Date.now() < deadline && !found) {
       this.throwIfAborted(signal);
+      if (loginScreenSince !== undefined && Date.now() - loginScreenSince >= this.loginScreenConfirmTime) {
+        return { found: false, loginRequired: true };
+      }
       if (inFlight.size >= this.maxInFlightStepQueries) {
         await raceWithAbort(Promise.race(inFlight), signal);
         if (found) {
@@ -491,7 +517,7 @@ export class DownloadStepExecutor {
     if (remaining <= 0) {
       return Promise.resolve({ found: false });
     }
-    return sendTabMessageWithTimeout(
+    return sendTabMessageWithTimeout<StepElementWaitResult>(
       tabId,
       instruction,
       Math.min(this.elementQueryTimeout, remaining),
@@ -499,11 +525,11 @@ export class DownloadStepExecutor {
       (response, lastError) => {
         const typed = response as DownloadResponse | undefined;
         if (lastError || typed?.success !== true) {
-          return { found: false as const };
+          return { found: false, loginRequired: typed?.code === 'login-required' };
         }
-        return { found: true as const, documentId: typed?.documentId };
+        return { found: true, documentId: typed?.documentId };
       },
-      { found: false as const }
+      { found: false }
     );
   }
 
