@@ -171,6 +171,8 @@ export class ExternalRequestHandler {
 
   /** 実行中の取得（同時に1件だけ。新しい依頼は前の取得を中止してやり直す） */
   private active: ActiveFetch | null = null;
+  /** 前の取得が開いたタブの後片付け。閉じる途中のタブを次の取得が選ばないよう、終わるまで待つ */
+  private closing: Promise<unknown> = Promise.resolve();
 
   constructor(config: ExternalRequestHandlerConfig) {
     this.downloadRunner = config.downloadRunner;
@@ -288,15 +290,19 @@ export class ExternalRequestHandler {
   }
 
   /** 取得用に開いたタブを閉じる。楽天証券以外へ移ったタブは、別の用途に使われているので残す */
-  private async closeCreatedTab(tabId: number): Promise<void> {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      if (RakutenUtils.isRakutenSecurities(tab.pendingUrl || tab.url || '')) {
-        await chrome.tabs.remove(tabId);
+  private closeCreatedTab(tabId: number): Promise<unknown> {
+    const close = async (): Promise<void> => {
+      try {
+        const { url, pendingUrl } = await chrome.tabs.get(tabId);
+        if ([url, pendingUrl].every((current) => !current || RakutenUtils.isRakutenSecurities(current))) {
+          await chrome.tabs.remove(tabId);
+        }
+      } catch {
+        // 既に閉じられたタブは無視する
       }
-    } catch {
-      // 既に閉じられたタブは無視する
-    }
+    };
+    this.closing = Promise.all([this.closing, close()]);
+    return this.closing;
   }
 
   /**
@@ -448,7 +454,7 @@ export class ExternalRequestHandler {
       timings.push({ stage: 'total', durationMs: Date.now() - totalStart });
     };
 
-    const tabId = await this.raceWithCancel(session, this.ensureRakutenTab(session.kinds, onTabCreated));
+    const tabId = await this.raceWithCancel(session, this.ensureRakutenTab(session, onTabCreated));
     recordStage('tab-preparation');
     if (tabId === undefined) {
       recordTotal();
@@ -740,10 +746,12 @@ export class ExternalRequestHandler {
    * 楽天証券のタブを用意する
    */
   private async ensureRakutenTab(
-    kinds: readonly CsvDownloadType[],
+    session: ActiveFetch,
     onTabCreated: (tabId: number) => void
   ): Promise<number | undefined> {
-    const existing = await this.findRakutenTab(kinds);
+    await this.closing;
+    const existing = await this.findRakutenTab(session.kinds);
+    this.throwIfCancelled(session);
     if (existing?.id !== undefined) {
       await this.focusTab(existing);
       return existing.id;

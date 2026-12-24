@@ -376,6 +376,7 @@ describe('externalRequestHandler', () => {
     it.each([
       ['取得後', { url: 'https://example.com/form' }],
       ['取得後（移動中）', { url: RAKUTEN_URL, pendingUrl: 'https://example.com/form' }],
+      ['取得後（楽天証券へ戻る途中）', { url: 'https://example.com/form', pendingUrl: RAKUTEN_URL }],
       ['中止後', { url: 'https://example.com/form' }],
     ])('%sも、別のサイトへ移った取得用タブは閉じない', async (when, tab) => {
       vi.mocked(chrome.tabs.query).mockResolvedValue([])
@@ -407,6 +408,63 @@ describe('externalRequestHandler', () => {
   })
 
   describe('楽天証券のタブの選び方', () => {
+    it('やり直しでは、前の取得が開いたタブを閉じ終えてから探す', async () => {
+      let opened: number[] = []
+      let nextId = 10
+      vi.mocked(chrome.tabs.query).mockImplementation(async () =>
+        opened.map((id) => ({ id, windowId: 3, url: RAKUTEN_URL }) as chrome.tabs.Tab)
+      )
+      vi.mocked(chrome.tabs.create).mockImplementation((_properties, callback) => {
+        const id = nextId++
+        opened.push(id)
+        callback?.({ id, windowId: 3 } as chrome.tabs.Tab)
+        return undefined as never
+      })
+      vi.mocked(chrome.tabs.onUpdated.addListener).mockImplementation((listener) => {
+        queueMicrotask(() => opened.forEach((id) => listener(id, { status: 'complete' }, {} as chrome.tabs.Tab)))
+      })
+      vi.mocked(chrome.tabs.get).mockImplementation(async (id) => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        return { id, url: RAKUTEN_URL } as chrome.tabs.Tab
+      })
+      vi.mocked(chrome.tabs.remove as (tabId: number) => Promise<void>).mockImplementation(async (id) => {
+        opened = opened.filter((current) => current !== id)
+      })
+      const { handler, runner } = createHandler()
+      const { waitForBlock, release } = mockBlockingDownload(handler, runner, ['assetbalance'])
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitForBlock()
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      expect(result.csvs.map(({ kind }) => kind)).toEqual(['dividend'])
+      expect(vi.mocked(runner.executeDownloadRequest).mock.lastCall?.[0].payload.tabId).toBe(11)
+      release()
+    })
+
+    it('メニューの確認中に依頼元が閉じたら、楽天証券のタブを前面に出さない', async () => {
+      vi.mocked(chrome.tabs.query).mockResolvedValue([
+        { id: 41, windowId: 3, url: RAKUTEN_URL },
+        { id: TARGET_TAB_ID, windowId: 3, url: RAKUTEN_URL },
+      ] as chrome.tabs.Tab[])
+      let answer: (() => void) | undefined
+      setTabsSendMessageImpl((tabId, _message, callback) => {
+        if (tabId === TARGET_TAB_ID) answer = () => callback?.({ success: true })
+        else callback?.({ success: false })
+      })
+      const { handler } = createHandler()
+      const { port, listeners, disconnectListeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+      await waitUntil(() => answer !== undefined)
+      disconnectListeners[0]()
+      answer?.()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(chrome.tabs.update).not.toHaveBeenCalledWith(TARGET_TAB_ID, { active: true })
+    })
+
     it('複数あるときは取得対象のメニューがあるタブを使う', async () => {
       vi.mocked(chrome.tabs.query).mockResolvedValue([
         { id: 41, windowId: 3, active: true, url: 'https://www.rakuten-sec.co.jp/' },

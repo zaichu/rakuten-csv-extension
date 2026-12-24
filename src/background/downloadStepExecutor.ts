@@ -459,6 +459,7 @@ export class DownloadStepExecutor {
     let found = false;
     let foundDocumentId: string | undefined;
     let loginScreenSince: number | undefined;
+    let loginRequired = false;
     const sendQuery = (): Promise<StepElementWaitResult> => {
       const query = this.queryStepElement(tabId, instruction, deadline);
       inFlight.add(query);
@@ -468,6 +469,7 @@ export class DownloadStepExecutor {
           foundDocumentId = result.documentId;
         }
         loginScreenSince = result.loginRequired ? loginScreenSince ?? Date.now() : undefined;
+        loginRequired = loginScreenSince !== undefined && Date.now() - loginScreenSince >= this.loginScreenConfirmTime;
       }).finally(() => {
         inFlight.delete(query);
       });
@@ -475,7 +477,7 @@ export class DownloadStepExecutor {
     };
     while (Date.now() < deadline && !found) {
       this.throwIfAborted(signal);
-      if (loginScreenSince !== undefined && Date.now() - loginScreenSince >= this.loginScreenConfirmTime) {
+      if (loginRequired) {
         return { found: false, loginRequired: true };
       }
       if (inFlight.size >= this.maxInFlightStepQueries) {
