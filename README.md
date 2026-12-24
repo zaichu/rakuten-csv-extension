@@ -92,7 +92,15 @@ CSV保存ボタンの要求を横取りし、CSV本文を一度だけ取得し�
 
 ```js
 const port = chrome.runtime.connect('<拡張機能ID>');
-port.onMessage.addListener((message) => console.log(message));
+port.onMessage.addListener((message) => {
+  if (message.type === 'result') {
+    // CSVの本文には資産情報が入るため、種類と文字数だけを出す
+    console.table(message.csvs.map(({ kind, content }) => ({ kind, length: content.length })));
+    console.log(message.failures);
+  } else {
+    console.log(message);
+  }
+});
 port.postMessage({ type: 'fetchLatestCsv', kinds: ['assetbalance', 'dividend'] });
 ```
 
