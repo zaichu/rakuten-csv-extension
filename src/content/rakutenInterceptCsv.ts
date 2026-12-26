@@ -16,6 +16,7 @@ export type InterceptRequestType =
 export interface InterceptResult {
   readonly ok: boolean;
   readonly buffer?: ArrayBuffer;
+  readonly filename?: string;
   readonly contentType?: string;
   readonly status?: number;
   readonly requestType?: InterceptRequestType;
@@ -115,12 +116,35 @@ function buildRequest(form: HTMLFormElement, submitter?: HTMLElement | null): { 
   return { url: base, method, body: formData };
 }
 
+function csvFilename(response: Response, download?: string): string | undefined {
+  const disposition = response.headers.get('content-disposition') ?? '';
+  const encoded = disposition.match(/(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i);
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1].trim());
+    } catch {
+      // 不正な拡張パラメーターは通常の filename にフォールバックする
+    }
+  }
+  const plain = disposition.match(/(?:^|;)\s*filename\s*=\s*(?:"([^"]+)"|([^;]+))/i);
+  const name = plain?.[1] || plain?.[2]?.trim() || download;
+  if (name || !response.url) return name;
+  try {
+    const path = new URL(response.url).pathname;
+    const basename = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
+    return /\.csv$/i.test(basename) ? basename : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function runFetch(
   requestType: InterceptRequestType,
   url: string,
   method: string,
   body: BodyInit | undefined,
-  nonce: string | undefined
+  nonce: string | undefined,
+  download?: string
 ): Promise<void> {
   if (!armed || currentNonce !== nonce) {
     return;
@@ -149,6 +173,7 @@ async function runFetch(
       {
         ok: true,
         buffer,
+        filename: csvFilename(response, download),
         contentType,
         status,
         requestType,
@@ -262,7 +287,7 @@ function patchClickListener(): void {
         setTimeout(() => tryFetchAnchor(attempts + 1), 0);
         return;
       }
-      void runFetch('anchor', href, 'GET', undefined, nonce);
+      void runFetch('anchor', href, 'GET', undefined, nonce, target.download);
     };
     setTimeout(() => tryFetchAnchor(0), 0);
   };
