@@ -83,7 +83,7 @@ export class DownloadStepExecutor {
   // 問い合わせの送出間隔と1件の応答期限を分ける。配送遅延で150msかかる正常応答を捨てないため
   private readonly elementQueryTimeout = 2000;
   // 遷移を起こすステップの直後は、同じdocument IDの応答を古いページとして無視する。
-  // 同一documentの更新では新しいIDが来ないため、上限で古いIDも受け付けて進む
+  // 同一documentの更新では新しいIDが来ないため、上限後は読み込み中でなければ進む
   private readonly transitionDocumentTimeout = 3000;
   // 同時滞留する要素問い合わせ数の上限。送出間隔100ms・1件の上限2sのため定常で20件滞留する。
   // これより小さくすると未応答時に送出が詰まり、要素出現後の反応が100ms以内に収まらなくなる
@@ -120,12 +120,7 @@ export class DownloadStepExecutor {
       if (targetTabId === undefined) {
         return;
       }
-      chrome.tabs.sendMessage(targetTabId, {
-        action: 'cancel-csv-download',
-        payload: { executionId },
-      }, () => {
-        void chrome.runtime.lastError;
-      });
+      this.cancelExecution(targetTabId, executionId);
     };
     signal?.addEventListener('abort', cancelExecution, { once: true });
 
@@ -396,6 +391,9 @@ export class DownloadStepExecutor {
         return { response: result };
       } catch (error) {
         this.throwIfAborted(signal);
+        if (executionId) {
+          this.cancelExecution(tabId, executionId);
+        }
         const raw = error instanceof Error ? error.message : 'ステップ実行中にエラーが発生しました';
         return {
           response: {
@@ -412,18 +410,13 @@ export class DownloadStepExecutor {
     return result.code === 'content-script-missing';
   }
 
-  private isStaleTransitionDocument(
-    documentId: string | undefined,
-    previousDocumentId: string | undefined,
-    waitStartedAt: number
-  ): boolean {
-    if (previousDocumentId === undefined || documentId === undefined) {
-      return false;
-    }
-    if (documentId !== previousDocumentId) {
-      return false;
-    }
-    return Date.now() - waitStartedAt < this.transitionDocumentTimeout;
+  private cancelExecution(tabId: number, executionId: string): void {
+    chrome.tabs.sendMessage(tabId, {
+      action: 'cancel-csv-download',
+      payload: { executionId },
+    }, () => {
+      void chrome.runtime.lastError;
+    });
   }
 
   private toStepExecutionCommunicationFailure(lastErrorMessage: string): StepExecutionResponse {
@@ -461,10 +454,10 @@ export class DownloadStepExecutor {
     let loginScreenSince: number | undefined;
     let loginRequired = false;
     const sendQuery = (): Promise<StepElementWaitResult> => {
-      const query = this.queryStepElement(tabId, instruction, deadline);
+      const query = this.queryStepElement(tabId, instruction, deadline, previousDocumentId, waitStartedAt);
       inFlight.add(query);
       void query.then((result) => {
-        if (result.found && !this.isStaleTransitionDocument(result.documentId, previousDocumentId, waitStartedAt) && Date.now() < deadline) {
+        if (result.found && Date.now() < deadline) {
           found = true;
           foundDocumentId = result.documentId;
         }
@@ -488,10 +481,7 @@ export class DownloadStepExecutor {
         continue;
       }
       const iterStartedAt = Date.now();
-      const raced = await raceWithAbort(Promise.race([sendQuery(), sleep(this.elementPollInterval)]), signal);
-      if (typeof raced === 'object' && raced.found && !this.isStaleTransitionDocument(raced.documentId, previousDocumentId, waitStartedAt)) {
-        return { found: Date.now() < deadline, documentId: raced.documentId };
-      }
+      await raceWithAbort(Promise.race([sendQuery(), sleep(this.elementPollInterval)]), signal);
       if (found) {
         return { found: Date.now() < deadline, documentId: foundDocumentId };
       }
@@ -510,16 +500,18 @@ export class DownloadStepExecutor {
     return { found: false };
   }
 
-  private queryStepElement(
+  private async queryStepElement(
     tabId: number,
     instruction: CheckCsvDownloadStepInstruction,
-    deadline: number
+    deadline: number,
+    previousDocumentId: string | undefined,
+    waitStartedAt: number
   ): Promise<StepElementWaitResult> {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      return Promise.resolve({ found: false });
+      return { found: false };
     }
-    return sendTabMessageWithTimeout<StepElementWaitResult>(
+    const result = await sendTabMessageWithTimeout<StepElementWaitResult>(
       tabId,
       instruction,
       Math.min(this.elementQueryTimeout, remaining),
@@ -533,6 +525,22 @@ export class DownloadStepExecutor {
       },
       { found: false }
     );
+    if (!result.found || previousDocumentId === undefined || result.documentId !== previousDocumentId) {
+      return result;
+    }
+    if (Date.now() - waitStartedAt < this.transitionDocumentTimeout) {
+      return { found: false };
+    }
+    try {
+      const tab = await withTimeout(
+        chrome.tabs.get(tabId),
+        Math.min(this.elementQueryTimeout, deadline - Date.now()),
+        'タブの状態確認がタイムアウトしました'
+      );
+      return tab.status === 'loading' ? { found: false } : result;
+    } catch {
+      return { found: false };
+    }
   }
 
   /**

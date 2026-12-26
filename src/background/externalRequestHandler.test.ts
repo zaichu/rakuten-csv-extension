@@ -999,6 +999,35 @@ describe('externalRequestHandler', () => {
   })
 
   describe('ログイン待ち', () => {
+    it.each([
+      { url: OTHER_ORIGIN },
+      { url: RAKUTEN_URL, pendingUrl: OTHER_ORIGIN },
+      { url: OTHER_ORIGIN, pendingUrl: RAKUTEN_URL },
+    ])('別のサイトへ移った取得用タブを上書きも削除もせずに中止する (%o)', async (tab) => {
+      vi.mocked(chrome.tabs.query).mockResolvedValueOnce([])
+      vi.mocked(chrome.tabs.create).mockImplementationOnce((_properties, callback) => {
+        callback?.({ id: TARGET_TAB_ID } as chrome.tabs.Tab)
+        return undefined as never
+      })
+      vi.mocked(chrome.tabs.onUpdated.addListener).mockImplementationOnce((listener) => {
+        queueMicrotask(() => listener(TARGET_TAB_ID, { status: 'complete' }, tab as chrome.tabs.Tab))
+      })
+      vi.mocked(chrome.tabs.get).mockResolvedValueOnce({ id: TARGET_TAB_ID, ...tab } as chrome.tabs.Tab)
+      setTabsSendMessageImpl((_tabId, _message, callback) => callback?.(undefined))
+      const { handler, executed } = createHandler({}, { loginPollIntervalMs: 5, loginWaitTimeoutMs: 30 })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitUntil(() => vi.mocked(chrome.windows.update).mock.calls.length > 0)
+      expect(chrome.tabs.update).not.toHaveBeenCalledWith(
+        TARGET_TAB_ID, expect.objectContaining({ url: expect.any(String) }), expect.any(Function)
+      )
+      expect(chrome.tabs.remove).not.toHaveBeenCalled()
+      expect(executed).toEqual([])
+      expect(posted.some(isError)).toBe(true)
+    })
+
     it('未ログインならログイン待ちを返して取得を続ける', async () => {
       let loginChecks = 0
       setTabsSendMessageImpl((_tabId, message, callback) => {
