@@ -77,6 +77,7 @@ describe('遷移直後の古いページの応答', () => {
 
   it('遷移が起きないときは上限で同じIDでも進む', async () => {
     const executor = createExecutor()
+    vi.mocked(chrome.tabs.get).mockResolvedValue({ status: 'complete' } as chrome.tabs.Tab)
     const executed: string[] = []
     setTabsSendMessageImpl((_tabId, message, callback) => {
       if (message.action === 'check-csv-download-step') {
@@ -101,6 +102,42 @@ describe('遷移直後の古いページの応答', () => {
     await vi.advanceTimersByTimeAsync(500)
     expect((await pending).success).toBe(true)
     expect(executed).toEqual(['navigate-to-page', 'download-csv'])
+  })
+
+  function startDownloadWhileLoading() {
+    const saved = vi.fn()
+    vi.mocked(chrome.tabs.get).mockResolvedValue({ status: 'loading' } as chrome.tabs.Tab)
+    setTabsSendMessageImpl((_tabId, message, callback) => {
+      const steps = sentSteps(message)
+      if (steps.includes('download-csv')) saved()
+      const display = steps.includes('display-data') || message.payload?.step === 'download-csv'
+      callback?.({ success: true, documentId: display ? 'results' : undefined })
+    })
+
+    const pending = createExecutor().executeDownloadRequest(domesticStockRequest())
+    return { pending, saved }
+  }
+
+  it('表示から5秒後も同じページが読み込み中なら、完了してから一度だけ保存する', async () => {
+    const { pending, saved } = startDownloadWhileLoading()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(saved).not.toHaveBeenCalled()
+    vi.mocked(chrome.tabs.get).mockResolvedValue({ status: 'complete' } as chrome.tabs.Tab)
+    await vi.advanceTimersByTimeAsync(100)
+    expect((await pending).success).toBe(true)
+    expect(saved).toHaveBeenCalledOnce()
+  })
+
+  it('同じページが読み込み中のままなら保存せずに30秒の要素待ちで失敗する', async () => {
+    const { pending, saved } = startDownloadWhileLoading()
+    const finished = vi.fn()
+    void pending.then(finished)
+    await vi.advanceTimersByTimeAsync(300)
+    await vi.advanceTimersByTimeAsync(29999)
+    expect(finished).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await pending).toMatchObject({ success: false, code: 'element-timeout' })
+    expect(saved).not.toHaveBeenCalled()
   })
 
   it('遷移系ステップの実行応答にIDがなくても問い合わせのIDで古いページを見分ける', async () => {
@@ -628,6 +665,23 @@ describe('取得キャンセル', () => {
 
   afterEach(() => {
     resetTestDoubles()
+  })
+
+  it('保存の実行応答が時間切れになったら同じ実行IDで中止を送る', async () => {
+    const cancelled = vi.fn()
+    setTabsSendMessageImpl((tabId, message, callback) => {
+      if (sentSteps(message).includes('download-csv')) return
+      if (message.action === 'cancel-csv-download') cancelled(tabId, message.payload?.executionId)
+      callback?.({ success: true })
+    })
+
+    const pending = createExecutor().executeDownloadRequest({
+      ...downloadRequest(),
+      payload: { ...downloadRequest().payload, executionId: 'timed-out-run' },
+    })
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(await pending).toMatchObject({ success: false, code: 'step-timeout' })
+    expect(cancelled).toHaveBeenCalledExactlyOnceWith(TAB_ID, 'timed-out-run')
   })
 
   it('実行中のコンテンツ操作を中止し、待ち続けない', async () => {

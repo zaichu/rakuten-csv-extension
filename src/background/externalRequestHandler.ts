@@ -293,8 +293,7 @@ export class ExternalRequestHandler {
   private closeCreatedTab(tabId: number): Promise<unknown> {
     const close = async (): Promise<void> => {
       try {
-        const { url, pendingUrl } = await chrome.tabs.get(tabId);
-        if ([url, pendingUrl].every((current) => !current || RakutenUtils.isRakutenSecurities(current))) {
+        if (isRakutenTab(await chrome.tabs.get(tabId))) {
           await chrome.tabs.remove(tabId);
         }
       } catch {
@@ -720,6 +719,11 @@ export class ExternalRequestHandler {
       }
 
       if (!loginPageOpened) {
+        const tab = await this.raceWithCancel(session, chrome.tabs.get(tabId));
+        if (!isRakutenTab(tab)) {
+          session.createdTabId = undefined;
+          throw new FetchCancelledError();
+        }
         await this.raceWithCancel(session, openTab(RakutenUtils.BASE_URL, tabId));
         loginPageOpened = true;
       }
@@ -853,6 +857,10 @@ function isLoginStateResponse(response: unknown): response is LoginStateResponse
     response !== null &&
     typeof (response as LoginStateResponse).success === 'boolean'
   );
+}
+
+function isRakutenTab({ url, pendingUrl }: chrome.tabs.Tab): boolean {
+  return [url, pendingUrl].every((current) => !current || RakutenUtils.isRakutenSecurities(current));
 }
 
 function openTab(url: string, tabId?: number): Promise<chrome.tabs.Tab | undefined> {
