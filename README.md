@@ -236,7 +236,7 @@ CSVファイルは楽天証券サイト自身の「CSVで保存」機能が生�
 
 ### 開発環境のセットアップ
 Node.js は 26 系の最新版を使用します。`.nvmrc`・`package.json` の `engines.node`・CI を 26 系にそろえています。
-undici 8.12.2 が要求する Node.js 22.19.0 以上を満たし、Zstandard API がない旧版でのテスト起動失敗を防ぐためです。
+undici が要求する Node.js 22.19.0 以上を満たし、Zstandard API がない旧版でのテスト起動失敗を防ぐためです。
 
 ```bash
 # プロジェクトのクローン
@@ -344,7 +344,7 @@ npm run test:coverage
 
 - **バグ報告**: [GitHub Issues](https://github.com/zaichu/rakuten-csv-extension/issues)
 - **機能要望**: [GitHub Discussions](https://github.com/zaichu/rakuten-csv-extension/discussions)
-- **セキュリティ問題**: [security@example.com](mailto:security@example.com)
+- 脆弱性は [GitHub の Security タブ](https://github.com/zaichu/rakuten-csv-extension/security) の「Report a vulnerability」から非公開で報告してください。ボタンがない場合も詳細は公開しないでください。
 
 ---
 

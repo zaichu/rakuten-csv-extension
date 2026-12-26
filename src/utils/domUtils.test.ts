@@ -45,6 +45,19 @@ describe('DomUtils', () => {
       expect(DomUtils.isElementInteractable(button)).toBe(false)
     })
 
+    it('親のfieldsetが無効な間は保存ボタンを操作できない', () => {
+      const fieldset = document.createElement('fieldset')
+      const button = document.createElement('button')
+      fieldset.append(button)
+      document.body.append(fieldset)
+      makeInteractable(button)
+
+      fieldset.disabled = true
+      expect(DomUtils.isElementInteractable(button)).toBe(false)
+      fieldset.disabled = false
+      expect(DomUtils.isElementInteractable(button)).toBe(true)
+    })
+
     it('display:noneの要素はfalse', () => {
       const div = document.createElement('div')
       div.style.display = 'none'

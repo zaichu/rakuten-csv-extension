@@ -124,7 +124,7 @@
 プライバシーに関するご質問や懸念がございましたら、以下の方法でお問い合わせください：
 
 - **GitHub Issues**: [https://github.com/zaichu/rakuten-csv-extension/issues](https://github.com/zaichu/rakuten-csv-extension/issues)
-- **セキュリティ問題**: security@example.com
+- 脆弱性は [GitHub の Security タブ](https://github.com/zaichu/rakuten-csv-extension/security) の「Report a vulnerability」から非公開で報告してください。ボタンがない場合も詳細は公開しないでください。
 - **一般的な質問**: [GitHub Discussions](https://github.com/zaichu/rakuten-csv-extension/discussions)
 
 ### 迅速な対応

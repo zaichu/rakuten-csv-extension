@@ -157,6 +157,7 @@ export const useCsvDownload = () => {
     if (!executionId) {
       return;
     }
+    executionIdRef.current = undefined;
     updateState({ currentOperation: '中止中...' });
     void chrome.runtime
       .sendMessage({ action: 'cancel-csv-download', payload: { executionId } })
@@ -188,6 +189,9 @@ export const useCsvDownload = () => {
 
     try {
       const activeTab = await getActiveTab();
+      if (executionIdRef.current !== executionId) {
+        return { success: false, error: toActionableErrorMessage(undefined, 'cancelled'), code: 'cancelled' };
+      }
 
       validateRakutenSite(activeTab.url);
 
