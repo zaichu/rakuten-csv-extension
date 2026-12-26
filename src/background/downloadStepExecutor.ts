@@ -43,6 +43,8 @@ export type StepGroup =
 /** コンテンツスクリプトとの通信が切れて応答を受け取れなかった失敗 */
 type StepExecutionResponse = DownloadResponse & { readonly communicationFailed?: boolean };
 
+type ExecutionOptions = Pick<CsvDownloadStepsInstruction['payload'], 'executionId' | 'interceptNonce' | 'saveInterceptedCsv'>;
+
 /** 要素問い合わせの結果。古いページの棄却はこの値に反映済み */
 type StepElementWaitResult = { readonly found: boolean; readonly documentId?: string; readonly loginRequired?: boolean };
 
@@ -167,14 +169,14 @@ export class DownloadStepExecutor {
 
       // ダウンロード処理を順次実行
       onProgress?.(0, selectedOptions.length);
+      const options = { executionId, interceptNonce, saveInterceptedCsv: !interceptNonce && selectedOptions.length > 1 };
       let completed = 0;
       for (const downloadType of selectedOptions) {
         const result = await this.processCsvDownload(
           targetTabId,
           downloadType,
+          options,
           reportStep,
-          interceptNonce,
-          executionId,
           signal
         );
 
@@ -222,9 +224,8 @@ export class DownloadStepExecutor {
   private async processCsvDownload(
     tabId: number,
     downloadType: CsvDownloadType,
+    options: ExecutionOptions,
     reportStep?: StepTimingReporter,
-    interceptNonce?: string,
-    executionId?: string,
     signal?: AbortSignal
   ): Promise<DownloadResponse> {
     const config = RakutenUtils.getCsvDownloadConfig(downloadType);
@@ -237,7 +238,7 @@ export class DownloadStepExecutor {
       };
     }
 
-    return this.executeDownloadSequence(tabId, config, reportStep, interceptNonce, executionId, signal);
+    return this.executeDownloadSequence(tabId, config, options, reportStep, signal);
   }
 
   /**
@@ -276,9 +277,8 @@ export class DownloadStepExecutor {
   private async executeDownloadSequence(
     tabId: number,
     config: CsvDownloadConfig,
+    options: ExecutionOptions,
     reportStep?: StepTimingReporter,
-    interceptNonce?: string,
-    executionId?: string,
     signal?: AbortSignal
   ): Promise<DownloadResponse> {
     const { steps, selectors, description } = config;
@@ -294,9 +294,8 @@ export class DownloadStepExecutor {
         tabId,
         steps,
         selectors,
+        options,
         previousDocumentId,
-        interceptNonce,
-        executionId,
         signal
       );
       const result = outcome.response;
@@ -330,9 +329,8 @@ export class DownloadStepExecutor {
     tabId: number,
     steps: readonly CsvDownloadStep[],
     selectors: CsvDownloadConfig['selectors'],
+    options: ExecutionOptions,
     previousDocumentId?: string,
-    interceptNonce?: string,
-    executionId?: string,
     signal?: AbortSignal
   ): Promise<StepExecutionOutcome> {
     const startedAt = Date.now();
@@ -366,7 +364,7 @@ export class DownloadStepExecutor {
       try {
         const sendStartedAt = Date.now();
         const result = await raceWithAbort(this.executeSteps(
-          tabId, steps, selectors, deadline - sendStartedAt, interceptNonce, executionId
+          tabId, steps, selectors, deadline - sendStartedAt, options
         ), signal);
         const actionCompletedAt = Date.now();
         if (result.success) {
@@ -391,8 +389,8 @@ export class DownloadStepExecutor {
         return { response: result };
       } catch (error) {
         this.throwIfAborted(signal);
-        if (executionId) {
-          this.cancelExecution(tabId, executionId);
+        if (options.executionId) {
+          this.cancelExecution(tabId, options.executionId);
         }
         const raw = error instanceof Error ? error.message : 'ステップ実行中にエラーが発生しました';
         return {
@@ -590,12 +588,11 @@ export class DownloadStepExecutor {
     steps: readonly CsvDownloadStep[],
     selectors: CsvDownloadConfig['selectors'],
     timeoutMs: number,
-    interceptNonce?: string,
-    executionId?: string
+    options: ExecutionOptions
   ): Promise<StepExecutionResponse> {
     const instruction: CsvDownloadStepsInstruction = {
       action: 'execute-csv-download-steps',
-      payload: { downloadSteps: steps, selectors, interceptNonce, executionId }
+      payload: { downloadSteps: steps, selectors, ...options }
     };
     const sendMessagePromise = new Promise<StepExecutionResponse>((resolve) => {
       chrome.tabs.sendMessage(tabId, instruction, (response) => {

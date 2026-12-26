@@ -9,8 +9,7 @@ import type {
   PageReadyMessage,
   ChromeMessage,
   CsvDownloadStep,
-  CsvDownloadStepDefinition,
-  CsvSelectors
+  CsvDownloadStepDefinition
 } from '../types';
 import { CSV_DOWNLOAD_STEP_DEFINITIONS } from '../types';
 import {
@@ -19,7 +18,28 @@ import {
   CSV_INTERCEPT_DISARM_TYPE,
   CSV_INTERCEPT_RESULT_TYPE,
 } from '../types/extension';
-import { RakutenUtils, DomUtils, sleep, decodeCsvBytes, toActionableErrorCode } from '../utils';
+import { RakutenUtils, DomUtils, sleep, decodeCsvBytes, toActionableErrorCode, withTimeout } from '../utils';
+import type { InterceptResult } from './rakutenInterceptCsv';
+
+function saveCsv(result: InterceptResult): DownloadResponse {
+  const { buffer, filename, contentType } = result;
+  if (
+    result.ok !== true || !(buffer instanceof ArrayBuffer) || !buffer.byteLength ||
+    result.status === 206 || contentType?.toLowerCase().includes('json') ||
+    (filename && !/\.csv$/i.test(filename))
+  ) {
+    return { success: false, code: 'intercept-missing' };
+  }
+  const anchor = document.createElement('a');
+  anchor.download = filename || 'download.csv';
+  anchor.href = URL.createObjectURL(new Blob([buffer], { type: 'text/csv' }));
+  try {
+    anchor.click();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(anchor.href), 0);
+  }
+  return { success: true };
+}
 
 /**
  * 楽天証券 CSV拡張機能のコンテンツスクリプト
@@ -262,8 +282,11 @@ class RakutenCsvExtension {
     window.postMessage({ type: CSV_INTERCEPT_DISARM_TYPE, nonce }, '*');
   }
 
-  private async armCsvIntercept(nonce?: string, signal?: AbortSignal): Promise<DownloadResponse> {
-    const n = nonce ?? '';
+  private async armCsvIntercept(
+    n: string,
+    signal?: AbortSignal,
+    onResult?: (result: InterceptResult) => void
+  ): Promise<DownloadResponse> {
     if (!this.interceptListeners.has(n)) {
       const resultListener = (event: MessageEvent): void => {
         if (event.origin !== '' && event.origin !== window.location.origin) {
@@ -272,22 +295,16 @@ class RakutenCsvExtension {
         if (event.source !== null && event.source !== window) {
           return;
         }
-        const data = event.data as {
-          type?: string;
-          nonce?: string;
-          ok?: boolean;
-          buffer?: ArrayBuffer;
-          contentType?: string;
-          status?: number;
-          requestType?: string;
-          method?: string;
-          error?: string;
-        } | null;
+        const data = event.data as (InterceptResult & { type?: string; nonce?: string }) | null;
         if (!data || data.type !== CSV_INTERCEPT_RESULT_TYPE || data.nonce !== n) {
           return;
         }
         window.removeEventListener('message', resultListener);
         this.interceptListeners.delete(n);
+        if (onResult) {
+          onResult(data);
+          return;
+        }
         let content: string | undefined;
         if (data.ok && data.buffer) {
           try {
@@ -364,6 +381,29 @@ class RakutenCsvExtension {
     });
   }
 
+  private async interceptAndSave(element: Element, signal?: AbortSignal): Promise<DownloadResponse> {
+    const nonce = crypto.randomUUID();
+    let receive!: (result: InterceptResult) => void;
+    const pending = new Promise<InterceptResult>(resolve => { receive = resolve; });
+    const armed = await this.armCsvIntercept(nonce, signal, receive);
+    if (!armed.success) return armed;
+
+    const onAbort = () => receive({ ok: false });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      this.throwIfAborted(signal);
+      if (!element.isConnected || !DomUtils.isElementInteractable(element) || !DomUtils.safeClick(element)) {
+        return { success: false, code: 'intercept-missing' };
+      }
+      const result = await withTimeout(pending, 30000, 'CSV受信がタイムアウトしました');
+      this.throwIfAborted(signal);
+      return saveCsv(result);
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      this.disarmCsvIntercept(nonce);
+    }
+  }
+
   private isLoginScreen(): boolean {
     if (document.querySelector('input[type="password"]')) {
       return true;
@@ -394,7 +434,7 @@ class RakutenCsvExtension {
     receivedAt: number = Date.now(),
     signal?: AbortSignal
   ): Promise<DownloadResponse> {
-    const { downloadSteps, selectors, interceptNonce, executionId } = message.payload;
+    const { downloadSteps } = message.payload;
 
     console.log(`CSVダウンロードステップ群実行: ${downloadSteps.join(', ')}`);
 
@@ -413,7 +453,7 @@ class RakutenCsvExtension {
     for (const step of downloadSteps) {
       try {
         this.throwIfAborted(signal);
-        const result = await this.executeDownloadStep(step, selectors, interceptNonce, signal, executionId);
+        const result = await this.executeDownloadStep(step, message.payload, signal);
         console.log(`ステップ ${step} 完了:`, result);
 
         if (result.contentTimings) {
@@ -449,10 +489,8 @@ class RakutenCsvExtension {
    */
   private async executeDownloadStep(
     step: CsvDownloadStep,
-    selectors: CsvSelectors,
-    interceptNonce?: string,
-    signal?: AbortSignal,
-    executionId?: string
+    { selectors, interceptNonce, executionId, saveInterceptedCsv }: CsvDownloadStepsInstruction['payload'],
+    signal?: AbortSignal
   ): Promise<DownloadResponse> {
     const definition: CsvDownloadStepDefinition | undefined = CSV_DOWNLOAD_STEP_DEFINITIONS[step];
     if (!definition) {
@@ -490,6 +528,9 @@ class RakutenCsvExtension {
         }
       }
       return result;
+    }
+    if (saveInterceptedCsv) {
+      return this.interceptAndSave(element, signal);
     }
     if (!element.isConnected || !DomUtils.isElementInteractable(element)) {
       return { success: false, error: `${actionName}の要素が見つかりません`, code: 'element-timeout' };

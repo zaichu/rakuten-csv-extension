@@ -254,13 +254,14 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
     window.addEventListener('message', listener)
     const anchor = document.createElement('a')
     anchor.href = blobUrl
+    anchor.download = '保有銘柄.csv'
     document.body.appendChild(anchor)
     anchor.click()
     for (let attempt = 0; attempt < 8; attempt++) await flush()
     window.removeEventListener('message', listener)
 
     expect(fetchSpy).toHaveBeenCalledWith(blobUrl, { method: 'GET', body: undefined, credentials: 'include' })
-    expect(messages.some((message) => (message as { ok?: boolean }).ok)).toBe(true)
+    expect(messages).toContainEqual(expect.objectContaining({ ok: true, filename: anchor.download }))
   })
 
   it('fetch rejection の本文を結果に含めない', async () => {
