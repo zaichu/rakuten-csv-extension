@@ -125,8 +125,8 @@ class RakutenCsvBackgroundService {
     changeInfo: chrome.tabs.OnUpdatedInfo,
     tab: chrome.tabs.Tab
   ): void {
-    if (changeInfo.status === 'complete' && tab.url) {
-      if (this.isRakutenSecurities(tab.url)) {
+    if (changeInfo.status === 'complete') {
+      if (RakutenUtils.isRakutenTab(tab)) {
         this.addRakutenTab(tabId);
       } else {
         this.removeRakutenTab(tabId);
@@ -146,7 +146,7 @@ class RakutenCsvBackgroundService {
    */
   private handleTabActivation(activeInfo: chrome.tabs.OnActivatedInfo): void {
     chrome.tabs.get(activeInfo.tabId, (tab) => {
-      if (!chrome.runtime.lastError && tab.url && this.isRakutenSecurities(tab.url)) {
+      if (!chrome.runtime.lastError && RakutenUtils.isRakutenTab(tab)) {
         this.setActiveTab(activeInfo.tabId);
       }
     });
@@ -284,7 +284,7 @@ class RakutenCsvBackgroundService {
   private findExistingRakutenTabs(): void {
     chrome.tabs.query({ url: RakutenUtils.TAB_URL_PATTERN }, (tabs) => {
       tabs.forEach(tab => {
-        if (tab.id) {
+        if (tab.id && RakutenUtils.isRakutenTab(tab)) {
           this.addRakutenTab(tab.id);
         }
       });
@@ -303,13 +303,6 @@ class RakutenCsvBackgroundService {
         }
       });
     });
-  }
-
-  /**
-   * 楽天証券サイトかどうか判定
-   */
-  private isRakutenSecurities(url: string): boolean {
-    return RakutenUtils.isRakutenSecurities(url);
   }
 
   /**

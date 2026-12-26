@@ -113,8 +113,8 @@ function senderWithTab(tabId: number): chrome.runtime.MessageSender {
 
   it('起動時は既存の楽天タブを探す', () => {
     const queryMock = chrome.tabs.query as unknown as ReturnType<typeof vi.fn>
-    queryMock.mockImplementation((_query: unknown, callback?: (tabs: { id?: number }[]) => void) => {
-      callback?.([{ id: 704 }])
+    queryMock.mockImplementation((_query: unknown, callback?: (tabs: { id: number; url?: string }[]) => void) => {
+      callback?.([{ id: 704, url: 'https://www.rakuten-sec.co.jp/' }, { id: 705 }])
     })
 
     startupListener()
@@ -124,5 +124,6 @@ function senderWithTab(tabId: number): chrome.runtime.MessageSender {
       expect.any(Function)
     )
     expect(Array.from(getService().getState().rakutenTabs)).toContain(704)
+    expect(getService().getState().rakutenTabs.has(705)).toBe(false)
   })
 })

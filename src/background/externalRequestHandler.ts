@@ -95,39 +95,18 @@ const DEFAULT_TAB_LOAD_TIMEOUT_MS = 30_000;
  * 許可するオリジンのパターンを manifest から読む
  */
 export function readAllowedOrigins(): readonly string[] {
-  const manifest = chrome.runtime.getManifest() as unknown as {
-    readonly externally_connectable?: { readonly matches?: readonly string[] };
-  };
-  return manifest.externally_connectable?.matches ?? [];
+  return chrome.runtime.getManifest().externally_connectable?.matches ?? [];
 }
 
-/**
- * 接続元のオリジンが許可されているか
- *
- * Chrome のマッチパターンはポート番号を区別しないため、オリジンのホスト名だけで比較する
- */
 export function isAllowedOrigin(origin: string, patterns: readonly string[]): boolean {
-  return patterns.some((pattern) => matchesOriginPattern(pattern, origin));
-}
-
-function matchesOriginPattern(pattern: string, origin: string): boolean {
-  const matched = /^([a-z]+):\/\/([^/]+)\//.exec(pattern);
-  if (!matched) {
-    return false;
-  }
-  const [, scheme, host] = matched;
-
-  let originUrl: URL;
   try {
-    originUrl = new URL(origin);
+    const url = new URL(origin);
+    // テスト版の HTTP サーバーだけは起動時にポートが変わる。
+    const host = url.protocol === 'http:' ? url.hostname : url.host;
+    return patterns.includes(`${url.protocol}//${host}/*`);
   } catch {
     return false;
   }
-
-  if (originUrl.protocol !== `${scheme}:`) {
-    return false;
-  }
-  return originUrl.hostname.toLowerCase() === host.toLowerCase();
 }
 
 /**
@@ -293,7 +272,7 @@ export class ExternalRequestHandler {
   private closeCreatedTab(tabId: number): Promise<unknown> {
     const close = async (): Promise<void> => {
       try {
-        if (isRakutenTab(await chrome.tabs.get(tabId))) {
+        if (RakutenUtils.isRakutenTab(await chrome.tabs.get(tabId))) {
           await chrome.tabs.remove(tabId);
         }
       } catch {
@@ -728,7 +707,7 @@ export class ExternalRequestHandler {
 
       if (!loginPageOpened) {
         const tab = await this.raceWithCancel(session, chrome.tabs.get(tabId));
-        if (!isRakutenTab(tab)) {
+        if (!RakutenUtils.isRakutenTab(tab)) {
           session.createdTabId = undefined;
           throw new FetchCancelledError();
         }
@@ -780,7 +759,8 @@ export class ExternalRequestHandler {
   }
 
   private async findRakutenTab(kinds: readonly CsvDownloadType[]): Promise<chrome.tabs.Tab | undefined> {
-    const tabs = await chrome.tabs.query({ url: RakutenUtils.TAB_URL_PATTERN });
+    const matches = await chrome.tabs.query({ url: RakutenUtils.TAB_URL_PATTERN });
+    const tabs = matches.filter((tab) => RakutenUtils.isRakutenTab(tab));
     let candidates = tabs;
     if (tabs.length > 1) {
       const hasMenu = await Promise.all(tabs.map((tab) => this.hasDownloadMenu(tab, kinds[0])));
@@ -865,10 +845,6 @@ function isLoginStateResponse(response: unknown): response is LoginStateResponse
     response !== null &&
     typeof (response as LoginStateResponse).success === 'boolean'
   );
-}
-
-function isRakutenTab({ url, pendingUrl }: chrome.tabs.Tab): boolean {
-  return [url, pendingUrl].every((current) => !current || RakutenUtils.isRakutenSecurities(current));
 }
 
 function openTab(url: string, tabId?: number): Promise<chrome.tabs.Tab | undefined> {

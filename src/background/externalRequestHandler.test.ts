@@ -87,7 +87,6 @@ function createHandler(
 
   const handler = new ExternalRequestHandler({
     downloadRunner: executor,
-    allowedOrigins: ALLOWED_PATTERNS,
     ...config,
   })
 
@@ -258,24 +257,23 @@ describe('externalRequestHandler', () => {
       expect(isAllowedOrigin('', ['https://shoken-webapp.pages.dev/*'])).toBe(false)
     })
 
-    it('manifest の externally_connectable は許可された2つだけ', () => {
+    it('公開版は証券Webだけを許可し、tabs 権限を要求しない', () => {
       const manifest = JSON.parse(manifestRaw)
-      expect(manifest.externally_connectable.matches).toEqual([
-        'https://shoken-webapp.pages.dev/*',
-        'http://localhost/*',
-      ])
+      expect(manifest.externally_connectable.matches).toEqual(ALLOWED_PATTERNS)
+      expect(manifest.permissions ?? []).not.toContain('tabs')
     })
 
     it('manifest から許可するオリジンを読む', () => {
-      expect(readAllowedOrigins()).toEqual([
-        'https://shoken-webapp.pages.dev/*',
-        'http://localhost/*',
-      ])
+      expect(readAllowedOrigins()).toEqual(ALLOWED_PATTERNS)
     })
 
-    it('許可されないオリジンの接続は受け付けない', async () => {
+    it.each([
+      OTHER_ORIGIN,
+      LOCAL_ORIGIN,
+      `${ALLOWED_ORIGIN}:8443`,
+    ])('公開版では %s からの接続を受け付けない', async (origin) => {
       const { handler } = createHandler()
-      const { port, posted, listeners } = createPort(OTHER_ORIGIN)
+      const { port, posted, listeners } = createPort(origin)
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
@@ -374,6 +372,8 @@ describe('externalRequestHandler', () => {
     )
 
     it.each([
+      ['取得後（URL なし）', {}],
+      ['取得後（移動先のみ）', { pendingUrl: RAKUTEN_URL }],
       ['取得後', { url: 'https://example.com/form' }],
       ['取得後（移動中）', { url: RAKUTEN_URL, pendingUrl: 'https://example.com/form' }],
       ['取得後（楽天証券へ戻る途中）', { url: 'https://example.com/form', pendingUrl: RAKUTEN_URL }],
@@ -408,6 +408,20 @@ describe('externalRequestHandler', () => {
   })
 
   describe('楽天証券のタブの選び方', () => {
+    it('URL が読めないタブは取得対象から外す', async () => {
+      vi.mocked(chrome.tabs.query).mockResolvedValue([
+        { id: 41, active: true },
+        { id: TARGET_TAB_ID, url: RAKUTEN_URL },
+      ] as chrome.tabs.Tab[])
+      const { handler } = createHandler()
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      await waitForMessage(posted, isResult)
+      expect(chrome.tabs.update).toHaveBeenCalledWith(TARGET_TAB_ID, { active: true })
+      expect(chrome.tabs.update).not.toHaveBeenCalledWith(41, { active: true })
+    })
+
     it('やり直しでは、前の取得が開いたタブを閉じ終えてから探す', async () => {
       let opened: number[] = []
       let nextId = 10
@@ -1019,6 +1033,8 @@ describe('externalRequestHandler', () => {
 
   describe('ログイン待ち', () => {
     it.each([
+      {},
+      { pendingUrl: RAKUTEN_URL },
       { url: OTHER_ORIGIN },
       { url: RAKUTEN_URL, pendingUrl: OTHER_ORIGIN },
       { url: OTHER_ORIGIN, pendingUrl: RAKUTEN_URL },

@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { vi, beforeEach } from 'vitest'
+import manifest from '../../manifest.json'
 
 declare global {
   // UMD グローバル chrome の型拡張には namespace 構文が必須のため、当該ルールのみ除外する
@@ -40,11 +41,7 @@ const mockChrome = {
     },
     sendMessage: vi.fn(),
     getPlatformInfo: vi.fn(async () => ({ os: 'win' })),
-    getManifest: vi.fn(() => ({
-      externally_connectable: {
-        matches: ['https://shoken-webapp.pages.dev/*', 'http://localhost/*'],
-      },
-    })),
+    getManifest: vi.fn(() => manifest),
   },
   tabs: {
     query: vi.fn(),
