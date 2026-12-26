@@ -39,16 +39,12 @@
             "world": "MAIN"
         }
     ],
-    "permissions": [
-        "tabs"
-    ],
     "host_permissions": [
         "https://*.rakuten-sec.co.jp/*"
     ],
     "externally_connectable": {
         "matches": [
-            "https://shoken-webapp.pages.dev/*",
-            "http://localhost/*"
+            "https://shoken-webapp.pages.dev/*"
         ]
     },
     "icons": {

@@ -15,6 +15,11 @@ export class RakutenUtils {
   /** 証券Webのトップページ */
   static readonly SHOKEN_WEB_URL = 'https://shoken-webapp.pages.dev';
 
+  static isRakutenTab({ url, pendingUrl }: chrome.tabs.Tab): boolean {
+    return this.isRakutenSecurities(url ?? '') &&
+      (!pendingUrl || this.isRakutenSecurities(pendingUrl));
+  }
+
   /**
    * 楽天証券のサイトかどうかを判定
    */

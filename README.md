@@ -80,13 +80,10 @@
 | 実現損益 | 国内株式 | `rakuten_domesticstock_YYYYMMDD.csv` |
 | 実現損益 | 投資信託 | `rakuten_mutualfund_YYYYMMDD.csv` |
 
-### 画面(shoken-webapp)からの取得
+### 証券Webからの取得
 
-拡張機能は、指定したWebページからの依頼を受け付けてCSVの本文(ファイルではなく中身)を返します。
-接続を許すオリジンは `https://shoken-webapp.pages.dev` と `http://localhost`(ローカル確認用)だけで、
-background 側でも送信元のオリジンを検査します。
-
-CSV保存ボタンの要求を横取りし、CSV本文を一度だけ取得して返します。拡張機能は保存済みファイルを読み取りません。
+公開版は、証券Web（`https://shoken-webapp.pages.dev`）からの依頼だけを受け付けます。
+証券Webから取得を依頼すると、CSVは証券Webに渡り、証券Webのサーバーに保存されます。ほかの送信先はありません。
 
 画面のコンソールから依頼する例です(拡張機能IDは `chrome://extensions/` で確認できます)。
 
@@ -187,17 +184,14 @@ e2e/
 ## 🛡️ セキュリティとプライバシー
 
 ### データの取り扱い
-- **ローカル処理のみ**: すべてのデータ処理はユーザーのブラウザ内で完結
-- **外部送信なし**: 個人データや金融データを外部サーバーに送信しません
-- **最小権限**: 必要最小限の権限のみを要求
-- **透明性**: オープンソースによる完全な透明性
+- ポップアップからダウンロードしたCSVは、端末のダウンロード先に保存されます。
+- 証券Webから取得を依頼したときだけ、CSVが証券Webに渡り、そのサーバーに保存されます。ほかには送りません。
 
 ### 使用権限
 | 権限 | 理由 |
 |-----|------|
-| `tabs` | 楽天証券ページの操作と新しいタブでの処理 |
-| `host_permissions` | 楽天証券ドメインでのみ動作 |
-| `externally_connectable` | 指定したWebページ(shoken-webapp・localhost)からの取得依頼にのみ応答 |
+| `host_permissions` | 楽天証券（`https://*.rakuten-sec.co.jp/*`）のタブを見つけ、CSVの保存操作を行うため |
+| `externally_connectable` | 証券Web（`https://shoken-webapp.pages.dev`）からCSVの取得依頼を受けるため |
 
 詳細は [プライバシーポリシー](PRIVACY_POLICY.md) をご覧ください。
 
@@ -255,6 +249,12 @@ npm run dev
 
 # ビルド（本番用）
 npm run build
+
+# 公開版（dist）に加えて、http://localhost からの依頼も受け付けるテスト版（dist-test）を作成
+npm run build:test
+
+# 公開版の ZIP を一時的に作成して接続設定と権限を確認
+python3 scripts/test-public-zip.py
 
 # テストの実行
 npm run test
@@ -359,4 +359,4 @@ npm run test:coverage
 
 **🔒 プライバシーとセキュリティ**
 
-この拡張機能はユーザーのプライバシーを最優先に設計されています。すべてのデータ処理はローカルで行われ、外部への送信は一切行いません。詳細については [プライバシーポリシー](PRIVACY_POLICY.md) をご確認ください。
+CSVの保存先と使用権限は [プライバシーポリシー](PRIVACY_POLICY.md) をご確認ください。

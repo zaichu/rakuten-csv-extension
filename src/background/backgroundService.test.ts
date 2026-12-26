@@ -300,6 +300,14 @@ describe('backgroundService characterization', () => {
       expect(Array.from(getService().getState().rakutenTabs)).not.toContain(303)
     })
 
+    it('移動後に URL が取得できないタブは登録とアクティブ状態を解除する', async () => {
+      await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(306))
+      expect(getService().getState().activeTabId).toBe(306)
+      tabUpdatedListener(306, { status: 'complete' }, {})
+      expect(getService().getState().rakutenTabs.has(306)).toBe(false)
+      expect(getService().getState().activeTabId).toBeUndefined()
+    })
+
     it('status が complete でない場合は登録されない', () => {
       tabUpdatedListener(304, { status: 'loading' }, { url: RAKUTEN_URL })
       expect(Array.from(getService().getState().rakutenTabs)).not.toContain(304)

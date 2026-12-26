@@ -741,6 +741,8 @@ describe('コンテンツスクリプト不在時の再読み込み処理', () =
   }
 
   it.each([
+    {},
+    { pendingUrl: 'https://www.rakuten-sec.co.jp/' },
     { url: 'https://example.com/?q=rakuten-sec.co.jp' },
     { url: 'https://www.rakuten-sec.co.jp/', pendingUrl: 'https://example.com/' },
   ])('登録後に他サイトへ移動したタブは再読み込みしない (%o)', async (tab) => {

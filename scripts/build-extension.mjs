@@ -1,5 +1,5 @@
 import * as esbuild from 'esbuild'
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'fs'
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync, cpSync, rmSync } from 'fs'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 
@@ -76,3 +76,11 @@ const distIcon = join(root, 'dist/assets/chrome-web-store/store-icon-128.png')
 mkdirSync(dirname(distIcon), { recursive: true })
 copyFileSync(sourceIcon, distIcon)
 console.log('shared store icon copied to dist/assets/chrome-web-store')
+
+if (process.argv.includes('--test')) {
+  const testDir = join(root, 'dist-test')
+  rmSync(testDir, { recursive: true, force: true })
+  cpSync(join(root, 'dist'), testDir, { recursive: true })
+  distManifest.externally_connectable.matches.push('http://localhost/*')
+  writeFileSync(join(testDir, 'manifest.json'), JSON.stringify(distManifest, null, 2))
+}

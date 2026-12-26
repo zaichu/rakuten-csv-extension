@@ -210,9 +210,7 @@ export class DownloadStepExecutor {
 
   private async isOnRakuten(tabId: number): Promise<boolean> {
     try {
-      const { url, pendingUrl } = await chrome.tabs.get(tabId);
-      return RakutenUtils.isRakutenSecurities(url ?? '') &&
-        (!pendingUrl || RakutenUtils.isRakutenSecurities(pendingUrl));
+      return RakutenUtils.isRakutenTab(await chrome.tabs.get(tabId));
     } catch {
       return false;
     }

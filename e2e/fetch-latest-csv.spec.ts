@@ -7,11 +7,11 @@ import { join, resolve } from 'path';
  * 画面(shoken-webapp)から拡張機能へ依頼してCSV本文が返ることを確認する。
  *
  * 楽天証券はモックの疑似ページ(http ではなく https://www.rakuten-sec.co.jp で配信)を
- * 使い、拡張機能に読み込んだ dist を使う。
+ * 使い、テスト版の拡張機能を読み込む。
  * 拡張機能はCSV保存要求を横取りして本文を返す。
  */
 
-const distPath = resolve(process.cwd(), 'dist');
+const distPath = resolve(process.cwd(), 'dist-test');
 const homeHtml = readFileSync(join(process.cwd(), 'e2e/fixtures/rakuten-mock/home.html'), 'utf8');
 const loginHtml = readFileSync(join(process.cwd(), 'e2e/fixtures/rakuten-mock/login.html'), 'utf8');
 const possessHtml = readFileSync(
