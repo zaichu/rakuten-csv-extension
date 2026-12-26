@@ -653,6 +653,25 @@ describe('externalRequestHandler', () => {
       expect(result.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
     })
 
+    it('CSV取得で401が返ったら残りの種類もログイン切れとして打ち切る', async () => {
+      const { handler, runner } = createHandler()
+      vi.mocked(runner.executeDownloadRequest).mockImplementationOnce(async ({ payload }) => {
+        handler.resolveIntercept({ nonce: payload.interceptNonce!, ok: false, status: 401 })
+        return { success: true }
+      })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance', 'fundbalance'] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      expect(runner.executeDownloadRequest).toHaveBeenCalledOnce()
+      expect(result.csvs).toHaveLength(0)
+      expect(result.failures.map(({ kind, code }) => [kind, code])).toEqual([
+        ['assetbalance', 'login-required'],
+        ['fundbalance', 'login-required'],
+      ])
+    })
+
     it('途中でログインが切れたら、残りの種類を試さずに終える', async () => {
       const { handler, executed } = createHandler({
         dividend: { success: false, error: 'ログインが完了しませんでした', code: 'login-required' },

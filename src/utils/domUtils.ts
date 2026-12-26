@@ -12,8 +12,7 @@ export class DomUtils {
     // HTMLElementでない場合は操作不可
     if (!(element instanceof HTMLElement)) return false;
 
-    // disabled属性のチェック
-    if ('disabled' in element && (element as HTMLInputElement | HTMLButtonElement).disabled) {
+    if (element.matches(':disabled')) {
       return false;
     }
 

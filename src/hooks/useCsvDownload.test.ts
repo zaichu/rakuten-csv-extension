@@ -109,6 +109,25 @@ describe('useCsvDownload', () => {
     expect(response).toMatchObject({ success: false })
   })
 
+  it('タブ検索中に中止したら検索完了後も取得を開始しない', async () => {
+    let resolveQuery!: (tabs: typeof rakutenTab[]) => void
+    mockTabsQuery.mockReturnValueOnce(new Promise((resolve) => { resolveQuery = resolve }))
+    mockSendMessage.mockResolvedValue({ success: true })
+    const { result } = renderHook(() => useCsvDownload())
+
+    let response
+    await act(async () => {
+      const pending = result.current.downloadCsv(new Set(['assetbalance']))
+      result.current.cancelDownload()
+      resolveQuery([rakutenTab])
+      response = await pending
+    })
+
+    expect(mockSendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'download-csv-request' }))
+    expect(response).toMatchObject({ success: false, code: 'cancelled' })
+    expect(result.current.isDownloading).toBe(false)
+  })
+
   it('中止で同じexecutionIdの中止を送る', async () => {
     mockTabsQuery.mockResolvedValue([rakutenTab])
     let downloadExecutionId: string | undefined

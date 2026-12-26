@@ -596,6 +596,14 @@ export class ExternalRequestHandler {
       this.startInterceptTimeout(nonce, this.interceptTimeoutMs);
 
       const intercepted = await this.raceWithCancel(session, resultPromise);
+      if (intercepted?.status === 401) {
+        return {
+          success: false,
+          reason: toActionableErrorMessage(undefined, 'login-required'),
+          code: 'login-required',
+          stepTimings,
+        };
+      }
       if (!intercepted || !intercepted.success || !intercepted.content) {
         const raw =
           intercepted?.error ??

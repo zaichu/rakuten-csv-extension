@@ -22,6 +22,11 @@ describe('decodeCsvBytes', () => {
     expect(decodeCsvBytes(SHIFT_JIS_SAMPLE)).toBe('銘柄コード,数量,取得単価\n')
   })
 
+  it('Shift_JIS の2バイト文字が途中で切れたら復号に失敗する', () => {
+    const bytes = new Uint8Array([...SHIFT_JIS_SAMPLE, 0x82])
+    expect(() => decodeCsvBytes(bytes)).toThrow()
+  })
+
   it('空のバイト列は空文字になる', () => {
     expect(decodeCsvBytes(new Uint8Array())).toBe('')
   })

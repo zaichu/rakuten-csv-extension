@@ -25,7 +25,7 @@ README や skills の記載と衝突した場合は、本ドキュメントを�
 
 - 実装を委譲するタスクは、原則として専用 `git worktree` を作ってその中で行う
 - 統合エージェントは repo ルートの `main` をレビュー/統合用に clean に保つ
-- worktree の配置先は `/tmp/<repo>-<topic>` のような一時パスを標準とする
+- worktree はリポジトリの親の `.worktrees/<repo>-<topic>` に置く
 - 1 作業ブランチ = 1 worktree を守る
 
 ## コミットルール
@@ -69,25 +69,25 @@ git switch main
 git pull --ff-only origin main
 
 # 2) 1タスク1ブランチ + 1worktree を作成
-git worktree add -b feature/<topic> /tmp/<repo>-<topic> main
+topic=example
+worktree="../.worktrees/rakuten-csv-extension-$topic"
+git worktree add -b "feature/$topic" "$worktree" main
 
 # 3) worktree で変更を選択してコミット
-cd /tmp/<repo>-<topic>
-git add -p
-git commit -m "feat: <変更内容の要約>"
+git -C "$worktree" add -p
+git -C "$worktree" commit -m "feat: <変更内容の要約>"
 
 # 4) push と PR 作成
-git push -u origin feature/<topic>
-gh pr create --base main --head feature/<topic>
+git -C "$worktree" push -u origin "feature/$topic"
+gh pr create --base main --head "feature/$topic"
 
 # 5) マージ後の後片付け
-cd <repo-root>
 git switch main
 git pull --ff-only origin main
-git push origin --delete feature/<topic>
+git push origin --delete "feature/$topic"
 git fetch origin --prune
-git worktree remove /tmp/<repo>-<topic>
-git branch -D feature/<topic>  # squash merge 済みの短期ブランチのみ
+git worktree remove "$worktree"
+git branch -D "feature/$topic"  # squash merge 済みの短期ブランチのみ
 ```
 
 ## 禁止事項
