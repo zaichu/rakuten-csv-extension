@@ -155,7 +155,7 @@ describe('RakutenCsvExtensionApp の中止', () => {
     fireEvent.click(screen.getByRole('button', { name: /CSV ダウンロード \(1件\)/ }))
 
     expect(await screen.findByRole('button', { name: '中止' })).toBeInTheDocument()
-    expect((await screen.findAllByText(/1\/1件目/)).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByRole('button', { name: /1\/1件目/ })).toContainElement(screen.getByText(/1\/1件目/))
 
     fireEvent.click(screen.getByRole('button', { name: '中止' }))
     const cancelCall = mockSendMessage.mock.calls.find((call) => call[0].action === 'cancel-csv-download')
