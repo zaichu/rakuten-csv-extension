@@ -126,23 +126,31 @@ export const useCsvDownload = () => {
   /**
    * 進捗の問い合わせを開始する
    */
-  const startProgressPolling = useCallback((executionId: string) => {
+  const startProgressPolling = useCallback((executionId: string, total: number) => {
+    let current = 1;
     const timer = window.setInterval(() => {
+      if (executionIdRef.current !== executionId) {
+        window.clearInterval(timer);
+        return;
+      }
       void chrome.runtime
         .sendMessage({ action: 'download-progress-request', payload: { executionId } })
         .then((raw: unknown) => {
-          if (typeof raw !== 'object' || raw === null) {
+          if (executionIdRef.current !== executionId || typeof raw !== 'object' || raw === null) {
             return;
           }
           const { completed, total: reportedTotal } = raw as {
             completed?: unknown;
             total?: unknown;
           };
-          if (typeof completed !== 'number' || typeof reportedTotal !== 'number') {
+          if (typeof completed !== 'number' || !Number.isInteger(completed) || reportedTotal !== total) {
             return;
           }
-          const current = Math.min(completed + 1, reportedTotal);
-          updateState({ currentOperation: `${current}/${reportedTotal}件目 取得中...` });
+          const next = Math.min(completed + 1, total);
+          if (next <= current) return;
+          current = next;
+          if (current === total) window.clearInterval(timer);
+          updateState({ currentOperation: `${current}/${total}件目 取得中...` });
         })
         .catch(() => undefined);
     }, 200);
@@ -185,7 +193,7 @@ export const useCsvDownload = () => {
 
     console.log(`CSVダウンロード開始: ${Array.from(selectedOptions).join(', ')}`);
 
-    const stopPolling = total > 0 ? startProgressPolling(executionId) : undefined;
+    const stopPolling = total > 1 ? startProgressPolling(executionId, total) : undefined;
 
     try {
       const activeTab = await getActiveTab();

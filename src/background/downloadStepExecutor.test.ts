@@ -755,6 +755,17 @@ describe('コンテンツスクリプト不在時の再読み込み処理', () =
     expect(response).toMatchObject({ success: false, code: 'not-rakuten-tab' })
   })
 
+  it('タブの再読み込みが時間切れになったら再読み込みを案内する', async () => {
+    vi.useFakeTimers()
+    setTabsSendMessageImpl((_tabId, _message, callback) => failWithContentScriptMissing(callback))
+    vi.mocked(chrome.tabs.reload).mockReset()
+    const pending = createExecutor().executeDownloadRequest(downloadRequest())
+    await vi.advanceTimersByTimeAsync(30_000)
+    const response = await pending
+    expect(response.code).toBe('tab-reload-timeout')
+    expect(response.error).toContain('再読み込み')
+  })
+
   it('接続エラーでタブを再読み込みし、再試行で成功する', async () => {
     vi.useFakeTimers()
     try {

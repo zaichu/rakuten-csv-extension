@@ -394,6 +394,28 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
     expect(options.body).toBe('q=v')
   })
 
+  it.each([
+    [401, 'text/csv'],
+    [500, 'text/plain'],
+    [200, 'Text/HTML; charset=UTF-8'],
+  ] as const)('%i %s は本文の読み込みも中止完了も待たずに失敗を通知する', async (status, contentType) => {
+    const cancel = vi.fn(() => new Promise<void>(() => {}))
+    const response = new Response(new ReadableStream({ cancel }), { status, headers: { 'content-type': contentType } })
+    const read = vi.spyOn(response, 'arrayBuffer')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+    const post = vi.spyOn(window, 'postMessage')
+    arm('headers')
+    window.open('/csv')
+    await flush()
+
+    expect(read).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(post).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: false, nonce: 'headers', status, contentType }),
+      window.location.origin
+    )
+  })
+
   it('BOM/空白の後に HTML が始まる本文は拒否する', async () => {
     const html = new TextEncoder().encode('\ufeff   <html>login</html>')
     const fetchSpy = vi.fn().mockResolvedValue(

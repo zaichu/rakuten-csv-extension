@@ -761,13 +761,14 @@ export class ExternalRequestHandler {
   private async findRakutenTab(kinds: readonly CsvDownloadType[]): Promise<chrome.tabs.Tab | undefined> {
     const matches = await chrome.tabs.query({ url: RakutenUtils.TAB_URL_PATTERN });
     const tabs = matches.filter((tab) => RakutenUtils.isRakutenTab(tab));
-    let candidates = tabs;
-    if (tabs.length > 1) {
-      const hasMenu = await Promise.all(tabs.map((tab) => this.hasDownloadMenu(tab, kinds[0])));
-      const loggedIn = tabs.filter((_, index) => hasMenu[index]);
-      candidates = loggedIn.length > 0 ? loggedIn : tabs;
+    if (tabs.length < 2) return tabs[0];
+
+    const candidates = [...tabs.filter(tab => tab.active), ...tabs.filter(tab => !tab.active)];
+    const checks = candidates.map(tab => this.hasDownloadMenu(tab, kinds[0]));
+    for (const [index, check] of checks.entries()) {
+      if (await check) return candidates[index];
     }
-    return candidates.find((candidate) => candidate.active) ?? candidates[0];
+    return candidates[0];
   }
 
   /** 公開ページにもログイン画面の特徴はないため、取得対象のメニューの有無でログイン済みのタブを見分ける */

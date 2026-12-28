@@ -408,6 +408,33 @@ describe('externalRequestHandler', () => {
   })
 
   describe('楽天証券のタブの選び方', () => {
+    it('全タブを並列に確認し、優先タブにメニューがあれば無応答のタブを待たない', async () => {
+      vi.useFakeTimers()
+      vi.mocked(chrome.tabs.query).mockResolvedValue([
+        { id: 40, active: false, url: RAKUTEN_URL },
+        { id: 41, active: true, url: RAKUTEN_URL },
+        { id: TARGET_TAB_ID, active: true, url: RAKUTEN_URL },
+      ] as chrome.tabs.Tab[])
+      const checked: number[] = []
+      setTabsSendMessageImpl((tabId, message, callback) => {
+        if (message.action === 'check-csv-download-step') {
+          checked.push(tabId)
+          if (tabId === 41) setTimeout(() => callback?.({ success: false }), 10)
+          if (tabId === TARGET_TAB_ID) setTimeout(() => callback?.({ success: true }), 20)
+        } else {
+          callback?.({ success: true, loggedIn: true })
+        }
+      })
+      const { handler, runner } = createHandler()
+      const { port, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(checked.sort()).toEqual([40, 41, TARGET_TAB_ID])
+      await vi.advanceTimersByTimeAsync(20)
+      expect(vi.mocked(runner.executeDownloadRequest).mock.calls[0]?.[0].payload.tabId).toBe(TARGET_TAB_ID)
+    })
+
     it('URL が読めないタブは取得対象から外す', async () => {
       vi.mocked(chrome.tabs.query).mockResolvedValue([
         { id: 41, active: true },
@@ -477,6 +504,26 @@ describe('externalRequestHandler', () => {
       answer?.()
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(chrome.tabs.update).not.toHaveBeenCalledWith(TARGET_TAB_ID, { active: true })
+    })
+
+    it('別のタブに先にメニューが見つかっても、アクティブなタブの結果を優先する', async () => {
+      vi.mocked(chrome.tabs.query).mockResolvedValue([
+        { id: 41, active: false, url: RAKUTEN_URL },
+        { id: TARGET_TAB_ID, active: true, url: RAKUTEN_URL },
+      ] as chrome.tabs.Tab[])
+      setTabsSendMessageImpl((tabId, message, callback) => {
+        if (message.action === 'check-csv-download-step' && tabId === TARGET_TAB_ID) {
+          setTimeout(() => callback?.({ success: true }), 0)
+        } else {
+          callback?.({ success: true, loggedIn: true })
+        }
+      })
+      const { handler, runner } = createHandler()
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['dividend'] })
+      await waitForMessage(posted, isResult)
+      expect(vi.mocked(runner.executeDownloadRequest).mock.calls[0][0].payload.tabId).toBe(TARGET_TAB_ID)
     })
 
     it('複数あるときは取得対象のメニューがあるタブを使う', async () => {
