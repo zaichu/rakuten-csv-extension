@@ -5,7 +5,7 @@
   .popup-container {
     @apply flex flex-col text-slate-900 box-border;
     width: 350px;
-    height: auto;
+    max-height: 480px;
     overflow: hidden;
     font-size: 13.5px;
     font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo UI", Meiryo, system-ui, -apple-system, sans-serif;
@@ -13,8 +13,16 @@
     background-color: #f0f4f8;
   }
 
+  /* Chrome がポップアップの初期サイズを決める前に画面に合わせると、最小の 25px 四方で開く。 */
+  @media (width > 25px) {
+    .popup-container {
+      max-width: 100%;
+      max-height: 100dvh;
+    }
+  }
+
   .popup-main {
-    @apply p-3 overflow-y-auto;
+    @apply px-3 pt-3 overflow-y-auto;
     background-color: #f0f4f8;
   }
 
@@ -173,16 +181,6 @@
 
   .cta-disabled {
     @apply w-full py-2 rounded text-slate-500 font-medium flex items-center justify-center gap-1 bg-slate-200 border border-slate-300 cursor-not-allowed;
-  }
-
-  /* ── Progress / in-progress notice ──────────────────────── */
-  .progress-notice {
-    @apply mb-2 rounded border bg-blue-50 text-blue-800 border-blue-200 py-1 px-2;
-    font-size: 0.82em;
-  }
-
-  .progress-label {
-    @apply flex items-center gap-1;
   }
 
   /* ── Spinner ─────────────────────────────────────────────── */

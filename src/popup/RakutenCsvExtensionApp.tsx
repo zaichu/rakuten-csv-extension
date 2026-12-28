@@ -155,12 +155,7 @@ const RakutenCsvExtensionApp: React.FC = () => {
    */
   const getDownloadButtonContent = useCallback(() => {
     if (isDownloading) {
-      return (
-        <>
-          <span className="spinner-xs" role="status"><span className="sr-only">読み込み中...</span></span>
-          <span>{currentOperation || 'ダウンロード中...'}</span>
-        </>
-      );
+      return <ProgressDisplay currentOperation={currentOperation} />;
     }
 
     const selectedCount = selectedOptions.size;
@@ -199,12 +194,6 @@ const RakutenCsvExtensionApp: React.FC = () => {
           </div>
         </div>
 
-        {/* 進捗表示 */}
-        <ProgressDisplay
-          isDownloading={isDownloading}
-          currentOperation={currentOperation}
-        />
-
         {/* 選択状況の表示 */}
         <SelectionSummary
           selectedCount={selectedOptions.size}
@@ -234,7 +223,9 @@ const RakutenCsvExtensionApp: React.FC = () => {
             />
           );
         })}
+      </main>
 
+      <div className="shrink-0 px-3 pb-3">
         {/* ダウンロードボタン */}
         <div className="mb-2 mt-1">
           <button
@@ -266,7 +257,7 @@ const RakutenCsvExtensionApp: React.FC = () => {
             />
           </div>
         )}
-      </main>
+      </div>
 
       <Footer version={__APP_VERSION__} />
     </div>

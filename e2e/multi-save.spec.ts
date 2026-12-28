@@ -98,6 +98,36 @@ async function startPortfolio(popup: Page) {
   await popup.getByRole('button', { name: /CSV ダウンロード/ }).click();
 }
 
+test('全選択で取得を開始した位置のまま中止と成功通知が見える', async () => {
+  await withPopup(300, async ({ openPopup }) => {
+    const popup = await openPopup();
+    await popup.setViewportSize({ width: 380, height: 510 });
+    await popup.getByRole('button', { name: '全選択' }).first().click();
+    const download = popup.getByRole('button', { name: /CSV ダウンロード/ });
+    await download.evaluate(button => button.scrollIntoView({ block: 'nearest' }));
+    await download.click();
+    await expect(popup.getByRole('button', { name: '中止' })).toBeInViewport({ ratio: 1 });
+    const result = popup.getByRole('alert');
+    await expect(result).toContainText('保存を開始', { timeout: 30_000 });
+    await expect(result).toBeInViewport({ ratio: 1 });
+  });
+});
+
+test('狭い画面で文字を拡大してもダウンロードと失敗通知が収まる', async () => {
+  await withPopup(0, async ({ site, openPopup }) => {
+    await site.route('**/csv/assetbalance_jp', route => route.fulfill({ status: 503 }));
+    const popup = await openPopup();
+    await popup.setViewportSize({ width: 320, height: 640 });
+    await popup.evaluate(() => { document.documentElement.style.fontSize = '150%'; });
+    await popup.getByRole('button', { name: '全選択' }).first().click();
+    const download = popup.getByRole('button', { name: /CSV ダウンロード/ });
+    await expect(download).toBeInViewport({ ratio: 1 });
+    await download.click();
+    await expect(popup.getByRole('alert')).toBeInViewport({ ratio: 1 });
+    expect(await popup.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+});
+
 test('ポップアップで複数選ぶと、選んだ種類のCSVがすべて保存される', async () => {
   await withPopup(700, async ({ openPopup, saved }) => {
     const popup = await openPopup();
