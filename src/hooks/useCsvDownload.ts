@@ -1,10 +1,18 @@
 import { useState, useCallback, useRef } from 'react';
 import type { DownloadResponse, CsvDownloadType, CsvDownloadMessage } from '../types';
+import type { PopupDownloadProgress } from '../types/extension';
 import { RakutenUtils, toActionableErrorMessage } from '../utils';
 
 function isDownloadResponse(value: unknown): value is DownloadResponse {
   if (typeof value !== 'object' || value === null) return false;
   return typeof (value as Record<string, unknown>).success === 'boolean';
+}
+
+function downloadResult(response: unknown): DownloadResponse {
+  if (!isDownloadResponse(response)) {
+    return { success: false, error: toActionableErrorMessage(undefined, 'interrupted'), code: 'interrupted' };
+  }
+  return response.success ? response : { ...response, error: toActionableErrorMessage(response.error, response.code) };
 }
 
 /**
@@ -24,6 +32,7 @@ export const useCsvDownload = () => {
     isDownloading: false
   });
   const executionIdRef = useRef<string | undefined>(undefined);
+  const completedRef = useRef(0);
 
   /**
    * ダウンロード状態の更新
@@ -70,17 +79,7 @@ export const useCsvDownload = () => {
         executionId
       }
     };
-    const rawResponse: unknown = await chrome.runtime.sendMessage(message);
-
-    if (!rawResponse) {
-      throw new Error('バックグラウンドサービスから応答がありません');
-    }
-
-    if (isDownloadResponse(rawResponse)) {
-      return rawResponse;
-    }
-
-    return { success: false, error: toActionableErrorMessage('不正なレスポンス形式です'), code: 'background-no-response' };
+    return downloadResult(await chrome.runtime.sendMessage(message));
   };
 
   /**
@@ -90,6 +89,9 @@ export const useCsvDownload = () => {
     let errorMessage = toActionableErrorMessage();
 
     if (error instanceof Error) {
+      if (/message (port|channel) closed/i.test(error.message)) {
+        return downloadResult(undefined);
+      }
       if (error.message.includes('Could not establish connection')) {
         errorMessage = toActionableErrorMessage(error.message);
       } else if (error.message.includes('Extension context invalidated')) {
@@ -115,7 +117,7 @@ export const useCsvDownload = () => {
    * 進捗の問い合わせを開始する
    */
   const startProgressPolling = useCallback((executionId: string, total: number) => {
-    let current = 1;
+    if (completedRef.current + 1 >= total) return;
     const timer = window.setInterval(() => {
       if (executionIdRef.current !== executionId) {
         window.clearInterval(timer);
@@ -134,9 +136,9 @@ export const useCsvDownload = () => {
           if (typeof completed !== 'number' || !Number.isInteger(completed) || reportedTotal !== total) {
             return;
           }
-          const next = Math.min(completed + 1, total);
-          if (next <= current) return;
-          current = next;
+          if (completed <= completedRef.current || completed > total) return;
+          completedRef.current = completed;
+          const current = Math.min(completed + 1, total);
           if (current === total) window.clearInterval(timer);
           updateState({ currentOperation: `${current}/${total}件目 取得中...` });
         })
@@ -144,6 +146,42 @@ export const useCsvDownload = () => {
     }, 200);
     return () => window.clearInterval(timer);
   }, [updateState]);
+
+  const reconnect = useCallback((
+    restore: (options: Set<CsvDownloadType>) => void,
+    finish: (response: DownloadResponse) => void
+  ) => {
+    let closed = false;
+    let stopPolling: (() => void) | undefined;
+    const watch = async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (closed || !tab?.id || executionIdRef.current) return;
+      const payload = { tabId: tab.id };
+      const result = chrome.runtime.sendMessage({ action: 'download-result-request', payload }).catch(() => null);
+      const active: (PopupDownloadProgress & { success: true }) | { success: false } = await chrome.runtime.sendMessage({
+        action: 'download-progress-request', payload
+      });
+      if (closed || executionIdRef.current || !active?.success || !active.executionId) return;
+
+      const { executionId, selectedOptions, completed, total } = active;
+      executionIdRef.current = executionId;
+      completedRef.current = completed;
+      restore(new Set(selectedOptions));
+      updateState({ isDownloading: true, currentOperation: `${completed + 1}/${total}件目 取得中...` });
+      stopPolling = startProgressPolling(executionId, total);
+      const response = downloadResult(await result);
+      if (closed) return;
+      stopPolling?.();
+      executionIdRef.current = undefined;
+      updateState({ isDownloading: false, currentOperation: undefined });
+      finish({ completed: completedRef.current, ...response });
+    };
+    void watch().catch(() => undefined);
+    return () => {
+      closed = true;
+      stopPolling?.();
+    };
+  }, [startProgressPolling, updateState]);
 
   /**
    * 取得の中止をバックグラウンドへ伝える
@@ -172,6 +210,7 @@ export const useCsvDownload = () => {
 
     const executionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     executionIdRef.current = executionId;
+    completedRef.current = 0;
     const total = selectedOptions.size;
 
     updateState({
@@ -181,7 +220,7 @@ export const useCsvDownload = () => {
 
     console.log(`CSVダウンロード開始: ${Array.from(selectedOptions).join(', ')}`);
 
-    const stopPolling = total > 1 ? startProgressPolling(executionId, total) : undefined;
+    const stopPolling = startProgressPolling(executionId, total);
 
     try {
       const activeTab = await getActiveTab();
@@ -193,17 +232,10 @@ export const useCsvDownload = () => {
 
       const response = await sendDownloadRequest(selectedOptions, activeTab.id, executionId);
 
-      if (!response.success) {
-        return {
-          success: false,
-          error: toActionableErrorMessage(response.error, response.code),
-          code: response.code
-        };
-      }
-      return response;
+      return { completed: completedRef.current, ...response };
 
     } catch (error) {
-      return handleDownloadError(error);
+      return { completed: completedRef.current, ...handleDownloadError(error) };
     } finally {
       stopPolling?.();
       executionIdRef.current = undefined;
@@ -217,6 +249,7 @@ export const useCsvDownload = () => {
   return {
     isDownloading: state.isDownloading,
     currentOperation: state.currentOperation,
+    reconnect,
     downloadCsv,
     cancelDownload
   };

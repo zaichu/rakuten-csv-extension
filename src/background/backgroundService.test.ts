@@ -334,6 +334,38 @@ describe('backgroundService characterization', () => {
   })
 
   describe('popup の中止と進捗', () => {
+    it('開き直したタブだけに実行中の選択・進捗と途中で失敗した結果を返す', async () => {
+      const tabId = 606
+      const executionId = 'running'
+      const selectedOptions: CsvDownloadType[] = ['fundbalance', 'assetbalance', 'dividend']
+      await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(tabId))
+      let release!: (response: DownloadResponse) => void
+      setTabsSendMessageImpl((_tabId, message, callback) => {
+        if (message.payload?.saveCsvKind === 'assetbalance' && sentSteps(message).includes('download-csv')) {
+          release = callback!
+          return
+        }
+        callback?.({ success: true })
+      })
+      const pending = downloadRequestWithExecutionId(tabId, selectedOptions, executionId)
+      await vi.waitFor(() => expect(release).toBeDefined())
+      const progress = { action: 'download-progress-request', payload: { tabId } }
+      const watch = { action: 'download-result-request', payload: { tabId } }
+      const result = sendRuntimeMessage(watch)
+      const active = await sendRuntimeMessage(progress)
+      const other = await sendRuntimeMessage({ ...progress, payload: { tabId: 607 } })
+      const invalid = await sendRuntimeMessage({ action: progress.action, payload: { executionId } }, senderWithTab(607))
+      release({ success: false, code: 'intercept-missing' })
+      const failed = await pending
+      expect(failed).toMatchObject({ success: false, completed: 1 })
+      expect(await result).toEqual(failed)
+      expect(active).toMatchObject({ success: true, executionId, selectedOptions, completed: 1, total: 3 })
+      expect(other).toMatchObject({ success: false })
+      expect(invalid).toMatchObject({ success: false })
+      expect(await sendRuntimeMessage(progress)).toMatchObject({ success: false })
+      expect(await sendRuntimeMessage(watch)).toBeNull()
+    })
+
     it('中止メッセージで実行中を中止し、コンテンツへ中止を伝える', async () => {
       await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(601))
       let blocked = false

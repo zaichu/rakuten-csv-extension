@@ -13,6 +13,7 @@ describe('ポップアップからのCSV保存', () => {
   const events: string[] = []
   const blobs: Blob[] = []
   const fetchCsv = vi.fn<typeof fetch>()
+  const sendMessage = chrome.runtime.sendMessage as ReturnType<typeof vi.fn>
 
   beforeAll(() => {
     vi.spyOn(RakutenUtils, 'isRakutenSecurities').mockReturnValue(true)
@@ -22,6 +23,7 @@ describe('ポップアップからのCSV保存', () => {
 
   beforeEach(() => {
     silenceConsole()
+    sendMessage.mockResolvedValue({ success: true })
     vi.spyOn(RakutenUtils, 'isRakutenSecurities').mockReturnValue(true)
     document.body.innerHTML = '<form action="/csv"><button>CSV</button></form>'
     const button = document.querySelector('button')!
@@ -124,6 +126,20 @@ describe('ポップアップからのCSV保存', () => {
     expect(result.success).toBe(true)
     expect(events).toEqual(['navigate', 'click', 'download.csv'])
     expect(await blobs[0].text()).toBe(stockHeader)
+  })
+
+  it('本文の受信中に実行記録が消えたら保存せず次の種類にも進まない', async () => {
+    fetchCsv.mockImplementationOnce(async () => {
+      sendMessage.mockResolvedValue({ success: false })
+      return new Response(stockHeader)
+    })
+    const result = await save()
+    expect(events).toEqual(['navigate', 'click'])
+    expect(blobs).toHaveLength(0)
+    expect(result).toMatchObject({ success: false, code: 'interrupted' })
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({
+      action: 'download-progress-request', payload: { executionId: expect.any(String) },
+    })
   })
 
   it.each([

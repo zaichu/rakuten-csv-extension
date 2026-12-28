@@ -211,6 +211,48 @@ describe('RakutenCsvExtensionApp ダウンロード実行', () => {
     expect(screen.getByRole('checkbox', { name: /配当金・分配金/ })).toBeChecked()
   })
 
+  it('一部の保存後に失敗したら失敗分と未着手分だけを同じ順で再要求する', async () => {
+    const requests: string[][] = []
+    mockSendMessage.mockImplementation(async ({ action, payload }) => {
+      if (action !== 'download-csv-request') return null
+      requests.push(payload.selectedOptions)
+      return requests.length === 1 ? { success: false, completed: 1 } : { success: true }
+    })
+    render(<RakutenCsvExtensionApp />)
+    selectDividend()
+    const [stock, fund] = screen.getAllByRole('checkbox')
+    fireEvent.click(fund)
+    fireEvent.click(stock)
+    fireEvent.click(screen.getByRole('button', { name: /CSV ダウンロード/ }))
+    await screen.findByRole('alert')
+    fireEvent.click(screen.getByRole('button', { name: /CSV ダウンロード/ }))
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests).toEqual([['dividend', 'fundbalance', 'assetbalance'], ['fundbalance', 'assetbalance']])
+  })
+
+  it('開き直して実行中の選択と進捗を復元し、同じ取得を中止できる', async () => {
+    const executionId = 'before-reopen'
+    let finish!: (response: unknown) => void
+    const result = new Promise(resolve => { finish = resolve })
+    mockSendMessage.mockImplementation(async ({ action, payload }) => {
+      if (action === 'download-progress-request' && payload.tabId === rakutenTab.id) {
+        return { success: true, executionId, completed: 1, total: 2, selectedOptions: ['fundbalance', 'dividend'] }
+      }
+      if (action === 'download-result-request' && payload.tabId === rakutenTab.id) return result
+      if (action === 'cancel-csv-download' && payload.executionId === executionId) {
+        finish({ success: false, code: 'cancelled', completed: 1 })
+      }
+    })
+    render(<RakutenCsvExtensionApp />)
+    const cancel = await screen.findByRole('button', { name: '中止' })
+    expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(2)
+    expect(screen.getAllByText(/2\/2件目/).length).toBeGreaterThan(0)
+    fireEvent.click(cancel)
+    await screen.findByRole('alert')
+    expect(screen.getByRole('checkbox', { checked: true })).toHaveAccessibleName(/配当金・分配金/)
+    expect(mockSendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'download-csv-request' }))
+  })
+
   it('通信例外は予期しないエラー表示になる', async () => {
     mockSendMessage.mockRejectedValue(new Error('boom'))
     render(<RakutenCsvExtensionApp />)

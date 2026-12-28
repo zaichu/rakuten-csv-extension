@@ -32,7 +32,7 @@ function decodeInterceptedCsv(result: InterceptResult): string | undefined {
   }
 }
 
-function saveCsv(result: InterceptResult, kind: CsvDownloadType): DownloadResponse {
+async function saveCsv(result: InterceptResult, kind: CsvDownloadType, executionId?: string, signal?: AbortSignal): Promise<DownloadResponse> {
   const { buffer, filename, contentType, status } = result;
   const checked = validateCsvResponse({
     success: result.ok === true,
@@ -47,6 +47,11 @@ function saveCsv(result: InterceptResult, kind: CsvDownloadType): DownloadRespon
   ) {
     return { success: false, code: 'intercept-missing' };
   }
+  const active = executionId && await chrome.runtime.sendMessage({
+    action: 'download-progress-request', payload: { executionId }
+  }).catch(() => undefined);
+  if (signal?.aborted) return { success: false, code: 'cancelled' };
+  if (active?.success !== true) return { success: false, code: 'interrupted' };
   const anchor = document.createElement('a');
   anchor.download = filename || 'download.csv';
   anchor.href = URL.createObjectURL(new Blob([buffer], { type: 'text/csv' }));
@@ -391,7 +396,7 @@ class RakutenCsvExtension {
     });
   }
 
-  private async interceptAndSave(element: Element, kind: CsvDownloadType, signal?: AbortSignal): Promise<DownloadResponse> {
+  private async interceptAndSave(element: Element, kind: CsvDownloadType, executionId?: string, signal?: AbortSignal): Promise<DownloadResponse> {
     const nonce = crypto.randomUUID();
     let receive!: (result: InterceptResult) => void;
     const pending = new Promise<InterceptResult>(resolve => { receive = resolve; });
@@ -407,7 +412,7 @@ class RakutenCsvExtension {
       }
       const result = await withTimeout(pending, 30000, 'CSV受信がタイムアウトしました');
       this.throwIfAborted(signal);
-      return saveCsv(result, kind);
+      return await saveCsv(result, kind, executionId, signal);
     } finally {
       signal?.removeEventListener('abort', onAbort);
       this.disarmCsvIntercept(nonce);
@@ -540,7 +545,7 @@ class RakutenCsvExtension {
       return result;
     }
     if (saveCsvKind) {
-      return this.interceptAndSave(element, saveCsvKind, signal);
+      return this.interceptAndSave(element, saveCsvKind, executionId, signal);
     }
     if (!element.isConnected || !DomUtils.isElementInteractable(element)) {
       return { success: false, error: `${actionName}の要素が見つかりません`, code: 'element-timeout' };

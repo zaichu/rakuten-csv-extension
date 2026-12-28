@@ -157,6 +157,7 @@ interface WithReason {
  * ダウンロードレスポンス
  */
 export interface DownloadResponse extends BaseResponse {
+  readonly completed?: number;
   readonly message?: string;
   readonly step?: CsvDownloadStep;
   readonly code?: string;
@@ -338,9 +339,19 @@ export interface CancelCsvDownloadMessage extends ChromeMessage {
  */
 export interface DownloadProgressRequestMessage extends ChromeMessage {
   readonly action: 'download-progress-request';
-  readonly payload: {
-    readonly executionId: string;
-  };
+  readonly payload: { readonly executionId: string } | { readonly tabId: number };
+}
+
+export interface PopupDownloadProgress {
+  readonly executionId: string;
+  readonly selectedOptions: readonly CsvDownloadType[];
+  readonly total: number;
+  completed: number;
+}
+
+export interface DownloadResultRequestMessage extends ChromeMessage {
+  readonly action: 'download-result-request';
+  readonly payload: { readonly tabId: number };
 }
 
 /**
@@ -351,4 +362,5 @@ export type BackgroundMessage =
   | CsvDownloadMessage
   | CsvInterceptResultMessage
   | CancelCsvDownloadMessage
-  | DownloadProgressRequestMessage;
+  | DownloadProgressRequestMessage
+  | DownloadResultRequestMessage;
