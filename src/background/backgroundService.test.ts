@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type {
   ChromeMessage,
