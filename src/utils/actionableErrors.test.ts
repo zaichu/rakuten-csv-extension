@@ -2,6 +2,16 @@ import { describe, it, expect } from 'vitest'
 import { toActionableErrorMessage, toActionableErrorCode } from './actionableErrors'
 
 describe('toActionableErrorMessage', () => {
+  it.each([
+    ['タブの再読み込みがタイムアウトしました', 'tab-reload-timeout'],
+    ['ステップ群の実行がタイムアウトしました', 'step-timeout'],
+  ])('%s の案内はコードから選んだ案内と一致し、呼び出し元でも変わらない', (raw, code) => {
+    expect(toActionableErrorCode(raw)).toBe(code)
+    const message = toActionableErrorMessage(raw)
+    expect(message).toBe(toActionableErrorMessage(undefined, code))
+    expect(toActionableErrorMessage(message, code)).toBe(message)
+  })
+
   it('中止はそのまま返す', () => {
     expect(toActionableErrorMessage('取得を中止しました', 'cancelled')).toBe('取得を中止しました')
   })

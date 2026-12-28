@@ -198,10 +198,11 @@ export class DownloadStepExecutor {
       }
       this.logError('CSVダウンロードリクエスト処理エラー:', error);
       const raw = error instanceof Error ? error.message : '予期しないエラーが発生しました';
+      const code = toActionableErrorCode(raw);
       return {
         success: false,
-        error: toActionableErrorMessage(raw),
-        code: toActionableErrorCode(raw)
+        error: toActionableErrorMessage(raw, code),
+        code
       };
     } finally {
       signal?.removeEventListener('abort', cancelExecution);
@@ -302,11 +303,12 @@ export class DownloadStepExecutor {
       if (!result.success) {
         const failedStep = result.step ?? steps[steps.length - 1];
         const actionName = CSV_DOWNLOAD_STEP_DEFINITIONS[failedStep]?.actionName ?? failedStep;
-        const hint = toActionableErrorMessage(result.error, result.code);
+        const code = result.code ?? toActionableErrorCode(result.error);
+        const hint = toActionableErrorMessage(result.error, code);
         return {
           success: false,
           error: `${description}の${actionName}ステップで失敗しました。${hint}`,
-          code: result.code ?? toActionableErrorCode(result.error)
+          code
         };
       }
 

@@ -161,12 +161,12 @@ async function runFetch(
     });
     status = response.status;
     contentType = response.headers.get('content-type') ?? '';
-    const buffer = await response.arrayBuffer();
-    const html = isHtmlResponse(new Uint8Array(buffer), contentType);
-    if (!response.ok) {
+    if (!response.ok || isHtmlResponse('', contentType)) {
+      void response.body?.cancel().catch(() => undefined);
       throw new Error(buildFailure(requestType, upperMethod, status, contentType));
     }
-    if (html) {
+    const buffer = await response.arrayBuffer();
+    if (isHtmlResponse(new Uint8Array(buffer))) {
       throw new Error(buildFailure(requestType, upperMethod, status, contentType));
     }
     postResult(

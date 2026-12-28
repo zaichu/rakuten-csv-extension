@@ -1,5 +1,5 @@
 import { renderHook, act } from '@testing-library/react'
-import { vi, expect, describe, it, beforeEach } from 'vitest'
+import { vi, expect, describe, it, beforeEach, afterEach } from 'vitest'
 import { mockChrome } from '../tests/setup'
 import { useCsvDownload } from './useCsvDownload'
 
@@ -211,6 +211,78 @@ describe('useCsvDownload', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('進捗の更新', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mockTabsQuery.mockResolvedValue([rakutenTab])
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function start(total: 1 | 2 | 3) {
+    let resolveDownload!: (value: unknown) => void
+    const progress = vi.fn()
+    mockSendMessage.mockImplementation(({ action }) => {
+      if (action === 'download-csv-request') return new Promise(resolve => { resolveDownload = resolve })
+      if (action === 'download-progress-request') return progress()
+      return Promise.resolve()
+    })
+    const render = vi.fn(useCsvDownload)
+    const { result } = renderHook(render)
+    const options = ['assetbalance', 'dividend', 'domesticstock'] as const
+    let pending!: Promise<unknown>
+    await act(async () => {
+      pending = result.current.downloadCsv(new Set(options.slice(0, total)))
+    })
+    render.mockClear()
+    const finish = () => act(async () => {
+      resolveDownload({ success: true })
+      await pending
+    })
+    return { result, progress, render, finish }
+  }
+
+  it('1件なら進捗を問い合わせない', async () => {
+    const { progress, finish } = await start(1)
+    progress.mockResolvedValue({ completed: 0, total: 1 })
+    await act(() => vi.advanceTimersByTimeAsync(600))
+    await finish()
+    expect(progress).not.toHaveBeenCalled()
+  })
+
+  it('件数が進んだときだけ描画し、最終件では完了を待つだけにする', async () => {
+    const { progress, render, result, finish } = await start(3)
+    for (const completed of [0, 1, 1, 0, 2, 2]) {
+      progress.mockResolvedValue({ completed, total: 3 })
+      await act(() => vi.advanceTimersByTimeAsync(200))
+    }
+    expect(render).toHaveBeenCalledTimes(2)
+    expect(progress).toHaveBeenCalledTimes(5)
+    expect(result.current.isDownloading).toBe(true)
+    await finish()
+    expect(result.current.isDownloading).toBe(false)
+  })
+
+  it.each(['中止', '完了'])('%s後に届いた進捗は反映しない', async (event) => {
+    const { progress, result, finish } = await start(2)
+    let reply!: (value: unknown) => void
+    progress.mockReturnValue(new Promise(resolve => { reply = resolve }))
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    if (event === '中止') act(() => result.current.cancelDownload())
+    else await finish()
+    const operation = result.current.currentOperation
+    await act(async () => {
+      reply({ completed: 1, total: 2 })
+      await vi.advanceTimersByTimeAsync(400)
+    })
+    expect(result.current.currentOperation).toBe(operation)
+    expect(progress).toHaveBeenCalledOnce()
+    if (event === '中止') await finish()
   })
 })
 
