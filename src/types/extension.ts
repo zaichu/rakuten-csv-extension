@@ -82,7 +82,7 @@ export interface CsvDownloadStepsInstruction extends ChromeMessage {
     readonly downloadSteps: readonly CsvDownloadStep[];
     readonly selectors: CsvSelectors;
     readonly interceptNonce?: string;
-    readonly saveInterceptedCsv?: boolean;
+    readonly saveCsvKind?: CsvDownloadType;
     readonly executionId?: string;
   };
 }

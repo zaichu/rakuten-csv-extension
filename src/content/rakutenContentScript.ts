@@ -9,6 +9,7 @@ import type {
   PageReadyMessage,
   ChromeMessage,
   CsvDownloadStep,
+  CsvDownloadType,
   CsvDownloadStepDefinition
 } from '../types';
 import { CSV_DOWNLOAD_STEP_DEFINITIONS } from '../types';
@@ -19,13 +20,29 @@ import {
   CSV_INTERCEPT_RESULT_TYPE,
 } from '../types/extension';
 import { RakutenUtils, DomUtils, sleep, decodeCsvBytes, toActionableErrorCode, withTimeout } from '../utils';
+import { validateCsvResponse } from '../utils/validateCsvResponse';
 import type { InterceptResult } from './rakutenInterceptCsv';
 
-function saveCsv(result: InterceptResult): DownloadResponse {
-  const { buffer, filename, contentType } = result;
+function decodeInterceptedCsv(result: InterceptResult): string | undefined {
+  if (!result.ok || !result.buffer) return undefined;
+  try {
+    return decodeCsvBytes(new Uint8Array(result.buffer));
+  } catch {
+    return undefined;
+  }
+}
+
+function saveCsv(result: InterceptResult, kind: CsvDownloadType): DownloadResponse {
+  const { buffer, filename, contentType, status } = result;
+  const checked = validateCsvResponse({
+    success: result.ok === true,
+    content: decodeInterceptedCsv(result),
+    contentType,
+    status,
+  }, kind);
+  if (!checked.success) return { success: false, code: checked.code };
   if (
-    result.ok !== true || !(buffer instanceof ArrayBuffer) || !buffer.byteLength ||
-    result.status === 206 || contentType?.toLowerCase().includes('json') ||
+    !(buffer instanceof ArrayBuffer) || status === 206 || contentType?.toLowerCase().includes('json') ||
     (filename && !/\.csv$/i.test(filename))
   ) {
     return { success: false, code: 'intercept-missing' };
@@ -305,14 +322,7 @@ class RakutenCsvExtension {
           onResult(data);
           return;
         }
-        let content: string | undefined;
-        if (data.ok && data.buffer) {
-          try {
-            content = decodeCsvBytes(new Uint8Array(data.buffer));
-          } catch {
-            content = undefined;
-          }
-        }
+        const content = decodeInterceptedCsv(data);
         try {
           chrome.runtime.sendMessage(
             {
@@ -381,7 +391,7 @@ class RakutenCsvExtension {
     });
   }
 
-  private async interceptAndSave(element: Element, signal?: AbortSignal): Promise<DownloadResponse> {
+  private async interceptAndSave(element: Element, kind: CsvDownloadType, signal?: AbortSignal): Promise<DownloadResponse> {
     const nonce = crypto.randomUUID();
     let receive!: (result: InterceptResult) => void;
     const pending = new Promise<InterceptResult>(resolve => { receive = resolve; });
@@ -397,7 +407,7 @@ class RakutenCsvExtension {
       }
       const result = await withTimeout(pending, 30000, 'CSV受信がタイムアウトしました');
       this.throwIfAborted(signal);
-      return saveCsv(result);
+      return saveCsv(result, kind);
     } finally {
       signal?.removeEventListener('abort', onAbort);
       this.disarmCsvIntercept(nonce);
@@ -464,7 +474,7 @@ class RakutenCsvExtension {
           return { ...result, step };
         }
       } catch (error) {
-        console.error(`ステップ ${step} 実行エラー:`, error);
+        console.error(`ステップ ${step} の実行に失敗しました`);
         const raw = error instanceof Error ? error.message : `ステップ ${step} の実行に失敗しました`;
         return {
           success: false,
@@ -489,7 +499,7 @@ class RakutenCsvExtension {
    */
   private async executeDownloadStep(
     step: CsvDownloadStep,
-    { selectors, interceptNonce, executionId, saveInterceptedCsv }: CsvDownloadStepsInstruction['payload'],
+    { selectors, interceptNonce, executionId, saveCsvKind }: CsvDownloadStepsInstruction['payload'],
     signal?: AbortSignal
   ): Promise<DownloadResponse> {
     const definition: CsvDownloadStepDefinition | undefined = CSV_DOWNLOAD_STEP_DEFINITIONS[step];
@@ -529,8 +539,8 @@ class RakutenCsvExtension {
       }
       return result;
     }
-    if (saveInterceptedCsv) {
-      return this.interceptAndSave(element, signal);
+    if (saveCsvKind) {
+      return this.interceptAndSave(element, saveCsvKind, signal);
     }
     if (!element.isConnected || !DomUtils.isElementInteractable(element)) {
       return { success: false, error: `${actionName}の要素が見つかりません`, code: 'element-timeout' };

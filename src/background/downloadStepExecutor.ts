@@ -44,7 +44,7 @@ export type StepGroup =
 /** コンテンツスクリプトとの通信が切れて応答を受け取れなかった失敗 */
 type StepExecutionResponse = DownloadResponse & { readonly communicationFailed?: boolean };
 
-type ExecutionOptions = Pick<CsvDownloadStepsInstruction['payload'], 'executionId' | 'interceptNonce' | 'saveInterceptedCsv'>;
+type ExecutionOptions = Pick<CsvDownloadStepsInstruction['payload'], 'executionId' | 'interceptNonce' | 'saveCsvKind'>;
 
 /** 要素問い合わせの結果。古いページの棄却はこの値に反映済み */
 type StepElementWaitResult = { readonly found: boolean; readonly documentId?: string; readonly loginRequired?: boolean };
@@ -170,13 +170,12 @@ export class DownloadStepExecutor {
 
       // ダウンロード処理を順次実行
       onProgress?.(0, selectedOptions.length);
-      const options = { executionId, interceptNonce, saveInterceptedCsv: !interceptNonce && selectedOptions.length > 1 };
       let completed = 0;
       for (const downloadType of selectedOptions) {
         const result = await this.processCsvDownload(
           targetTabId,
           downloadType,
-          options,
+          { executionId, interceptNonce, saveCsvKind: interceptNonce ? undefined : downloadType },
           reportStep,
           signal
         );
