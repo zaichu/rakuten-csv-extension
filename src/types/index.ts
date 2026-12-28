@@ -44,7 +44,7 @@ export type {
   PageReadyMessage,
   CsvInterceptResultMessage
 } from './extension';
-export { PAGE_TRANSITION_STEPS, isPageTransitionStep, CSV_DOWNLOAD_STEP_DEFINITIONS } from './extension';
+export { isPageTransitionStep, CSV_DOWNLOAD_STEP_DEFINITIONS } from './extension';
 export {
   CSV_INTERCEPT_ARM_TYPE,
   CSV_INTERCEPT_ARMED_TYPE,
