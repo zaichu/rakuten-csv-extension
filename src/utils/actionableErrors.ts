@@ -54,6 +54,9 @@ export function toActionableErrorMessage(error?: string, code?: string): string 
   if (reason === 'login-required') {
     return '楽天証券にログインしてから、もう一度お試しください。';
   }
+  if (reason === 'csv-kind-mismatch') {
+    return '選択した種類とCSVの見出しが一致しません。もう一度お試しください。';
+  }
   if (reason === 'intercept-missing') {
     return 'CSVの取得に失敗しました。楽天証券のタブを開いたまま、もう一度お試しください。';
   }

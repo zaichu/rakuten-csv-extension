@@ -20,7 +20,8 @@ import type {
   LoginStateResponse,
 } from '../types';
 import { CSV_DOWNLOAD_CONFIGS } from '../config/csvDownloadConfigs';
-import { RakutenUtils, sleep, waitForTabComplete, sendTabMessageWithTimeout, isHtmlResponse, toActionableErrorMessage } from '../utils';
+import { RakutenUtils, sleep, waitForTabComplete, sendTabMessageWithTimeout, toActionableErrorMessage } from '../utils';
+import { validateCsvResponse } from '../utils/validateCsvResponse';
 import type { DownloadStepExecutor, StepTimingReporter } from './downloadStepExecutor';
 import { raceWithAbort } from './raceWithAbort';
 
@@ -40,24 +41,6 @@ export interface ExternalRequestHandlerConfig {
   /** タブの読み込み完了を待つ最大時間(ms) */
   readonly tabLoadTimeoutMs?: number;
   readonly interceptTimeoutMs?: number;
-}
-
-function matchesCsvKind(content: string, kind: CsvDownloadType): boolean {
-  const body = content.trimStart();
-  if (body.startsWith('{') || body.startsWith('[')) return false;
-
-  // 証券Webと同じく、集計や表題が先にある形式では先頭10行から見出しを探す。
-  for (const line of body.split(/\r?\n/, 10)) {
-    const fields = line.match(/"(?:[^"]|"")*"|[^",]+/g) ?? [];
-    const columns = fields.map(field => field.replace(/^"(.*)"$/, '$1').trim());
-    const matches = Object.values(CSV_DOWNLOAD_CONFIGS).filter(config =>
-      config.headers.some(header => header.every(column => columns.includes(column)))
-    );
-    if (matches.length > 0) {
-      return matches.length === 1 && matches[0] === CSV_DOWNLOAD_CONFIGS[kind];
-    }
-  }
-  return false;
 }
 
 /** 中止を画面へ伝える文言 */
@@ -575,36 +558,20 @@ export class ExternalRequestHandler {
       this.startInterceptTimeout(nonce, this.interceptTimeoutMs);
 
       const intercepted = await this.raceWithCancel(session, resultPromise);
-      if (intercepted?.status === 401) {
-        return {
-          success: false,
-          reason: toActionableErrorMessage(undefined, 'login-required'),
-          code: 'login-required',
-          stepTimings,
-        };
-      }
-      if (!intercepted || !intercepted.success || !intercepted.content) {
-        const raw =
-          intercepted?.error ??
-          '横取りなし / method=不明 / status=なし / contentType=不明';
-        return { success: false, reason: toActionableErrorMessage(raw), code: 'intercept-missing', stepTimings };
-      }
-
-      const content = intercepted.content;
-      if (isHtmlResponse(content, intercepted.contentType) || !matchesCsvKind(content, kind)) {
-        return {
-          success: false,
-          reason: toActionableErrorMessage('横取りなし / method=不明 / status=なし / contentType=不明'),
-          code: 'intercept-missing',
-          stepTimings,
-        };
+      const checked = validateCsvResponse(intercepted, kind);
+      if (!checked.success) {
+        const code = checked.code === 'csv-kind-mismatch' ? 'intercept-missing' : checked.code;
+        const reason = checked.error == null
+          ? toActionableErrorMessage(undefined, code)
+          : toActionableErrorMessage(checked.error);
+        return { success: false, reason, code, stepTimings };
       }
 
       return {
         success: true,
         csv: {
           kind,
-          content,
+          content: checked.content,
           fetchedAt: new Date().toISOString(),
         },
         stepTimings,

@@ -52,46 +52,23 @@ describe('useCsvDownload', () => {
     expect(response).toMatchObject({ success: false })
   })
 
-  it('アクティブタブのログはクエリを含まない', async () => {
-    const fullUrl = 'https://member.rakuten-sec.co.jp/app/?BV_SessionID=abc123&eventType=init'
-    mockTabsQuery.mockResolvedValue([{ id: 1, url: fullUrl }])
-    mockSendMessage.mockResolvedValue({ success: true, message: '完了' })
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
-
+  it.each(['member.rakuten-sec.co.jp', 'example.com'])('タブのURLや識別子をログに含めない (%s)', async host => {
+    const url = `https://${host}/account/UX-FAKE-2468?token=FAKE-QUERY#FAKE-HASH`
+    mockTabsQuery.mockResolvedValue([{ id: 1, url }])
+    mockSendMessage.mockResolvedValue({ success: true })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const { result } = renderHook(() => useCsvDownload())
       await act(async () => {
-        await result.current.downloadCsv(new Set(['dividend'] as const))
+        const response = await result.current.downloadCsv(new Set(['assetbalance']))
+        expect(response.success).toBe(host === 'member.rakuten-sec.co.jp')
       })
-
-      const logged = logSpy.mock.calls.flat()
-      expect(logged.some((arg) => typeof arg === 'string' && arg.includes(fullUrl))).toBe(false)
-      expect(logged.some((arg) => typeof arg === 'string' && arg.includes('BV_SessionID'))).toBe(false)
-      const activeTabCall = logSpy.mock.calls.find((args) => args[0] === 'アクティブなタブ:')
-      expect(activeTabCall?.[1]).toEqual({ id: 1, url: 'https://member.rakuten-sec.co.jp/app/' })
+      const output = JSON.stringify([...log.mock.calls, ...error.mock.calls])
+      expect([host, 'UX-FAKE-2468', 'FAKE-QUERY', 'FAKE-HASH'].some(value => output.includes(value))).toBe(false)
     } finally {
-      logSpy.mockRestore()
-    }
-  })
-
-  it('サイト検証のログはクエリを含まない', async () => {
-    const fullUrl = 'https://example.com/page?token=secret'
-    mockTabsQuery.mockResolvedValue([{ id: 1, url: fullUrl }])
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
-
-    try {
-      const { result } = renderHook(() => useCsvDownload())
-      let response
-      await act(async () => {
-        response = await result.current.downloadCsv(new Set(['dividend'] as const))
-      })
-
-      expect(response).toMatchObject({ success: false })
-      const logged = logSpy.mock.calls.flat()
-      expect(logged.some((arg) => typeof arg === 'string' && arg.includes(fullUrl))).toBe(false)
-      expect(logged.some((arg) => typeof arg === 'string' && arg.includes('token=secret'))).toBe(false)
-    } finally {
-      logSpy.mockRestore()
+      log.mockRestore()
+      error.mockRestore()
     }
   })
 

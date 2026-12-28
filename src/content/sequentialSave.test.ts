@@ -1,11 +1,14 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestExecutor, resetTestDoubles, sentSteps, silenceConsole, stubTabsSendMessage } from '../tests/fixtures'
 import { RakutenUtils } from '../utils'
-import { CSV_INTERCEPT_RESULT_TYPE } from '../types'
+import { CSV_INTERCEPT_RESULT_TYPE, type CsvDownloadType } from '../types'
 import { onExecute } from './rakutenContentScript'
 import { disarm } from './rakutenInterceptCsv'
 
-describe('ポップアップからの複数CSV保存', () => {
+const stockHeader = '銘柄コード,数量\r\n'
+const fundHeader = '投資信託種別,ファンド,保有数量[口]\r\n'
+
+describe('ポップアップからのCSV保存', () => {
   let listener: Parameters<typeof chrome.runtime.onMessage.addListener>[0]
   const events: string[] = []
   const blobs: Blob[] = []
@@ -58,20 +61,20 @@ describe('ポップアップからの複数CSV保存', () => {
     resetTestDoubles()
   })
 
-  function save(signal?: AbortSignal) {
+  function save(selectedOptions: CsvDownloadType[] = ['assetbalance', 'fundbalance'], signal?: AbortSignal) {
     return createTestExecutor().executeDownloadRequest({
       action: 'download-csv-request',
-      payload: { selectedOptions: ['assetbalance', 'fundbalance'] },
+      payload: { selectedOptions },
     }, undefined, signal)
   }
 
   it('本文を最後まで受け取って元の名前とバイト列で保存してから次へ進む', async () => {
-    const bytes = new Uint8Array([150, 193, 149, 191, 44, 49, 13, 10])
+    const bytes = new Uint8Array([150, 193, 149, 191, 131, 82, 129, 91, 131, 104, 44, 144, 148, 151, 202, 13, 10])
     const body = new TransformStream<Uint8Array>()
     const writer = body.writable.getWriter()
     fetchCsv.mockResolvedValueOnce(new Response(body.readable, {
       headers: { 'Content-Disposition': 'attachment; filename="stocks.csv"' },
-    })).mockResolvedValueOnce(new Response('ファンド,口数\r\n', {
+    })).mockResolvedValueOnce(new Response(fundHeader, {
       headers: { 'Content-Disposition': "attachment; filename=funds.csv; filename*=UTF-8''%E6%8A%95%E4%BF%A1.csv" },
     }))
 
@@ -88,7 +91,9 @@ describe('ポップアップからの複数CSV保存', () => {
 
   it.each([
     new Response('error', { status: 503 }),
-    new Response('銘柄,数', { status: 206 }),
+    new Response(stockHeader, { status: 206 }),
+    new Response(new Uint8Array([...new TextEncoder().encode(stockHeader), 0x82])),
+    new Response('銘柄,数'),
     new Response('error', { headers: { 'Content-Disposition': 'attachment; filename=error.html' } }),
     new Response('<html>ログイン</html>'),
     new Response(''),
@@ -104,7 +109,7 @@ describe('ポップアップからの複数CSV保存', () => {
   })
 
   it('最後のCSVの受信失敗も種類を伝える', async () => {
-    fetchCsv.mockResolvedValueOnce(new Response('銘柄,数量', {
+    fetchCsv.mockResolvedValueOnce(new Response(stockHeader, {
       headers: { 'Content-Disposition': 'attachment; filename=first.csv' },
     })).mockRejectedValueOnce(new Error('通信失敗'))
     const result = await save()
@@ -113,22 +118,52 @@ describe('ポップアップからの複数CSV保存', () => {
     expect(events).toEqual(['navigate', 'click', 'first.csv', 'navigate', 'click'])
   })
 
-  it('1種類だけのときはサイトの保存操作をそのまま使う', async () => {
-    const result = await createTestExecutor().executeDownloadRequest({
-      action: 'download-csv-request',
-      payload: { selectedOptions: ['assetbalance'] },
-    })
+  it('1種類でも見出しだけのCSVを保存してから成功を返す', async () => {
+    fetchCsv.mockResolvedValueOnce(new Response(stockHeader))
+    const result = await save(['assetbalance'])
     expect(result.success).toBe(true)
-    await vi.waitFor(() => expect(events).toEqual(['navigate', 'click']))
-    expect(fetchCsv).not.toHaveBeenCalled()
+    expect(events).toEqual(['navigate', 'click', 'download.csv'])
+    expect(await blobs[0].text()).toBe(stockHeader)
+  })
+
+  it.each([
+    ['assetbalance'],
+    ['assetbalance', 'fundbalance'],
+  ] as const)('401なら保存せずログインを案内する %#', async (...kinds) => {
+    fetchCsv.mockResolvedValueOnce(new Response('', { status: 401 }))
+    const result = await save(kinds)
+    expect(result).toMatchObject({ success: false, code: 'login-required' })
+    expect(result.error).toContain('ログイン')
+    expect(events).toEqual(['navigate', 'click'])
     expect(blobs).toHaveLength(0)
+  })
+
+  it('ファイル名が正しくても別の種類の見出しなら保存せずに停止する', async () => {
+    fetchCsv.mockResolvedValueOnce(new Response(fundHeader, {
+      headers: { 'Content-Disposition': 'attachment; filename="assetbalance_jp.csv"' },
+    }))
+    const result = await save()
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('見出し')
+    expect(events).toEqual(['navigate', 'click'])
+    expect(blobs).toHaveLength(0)
+  })
+
+  it('保存を開始できないときは失敗し、例外内のURLをログに残さない', async () => {
+    fetchCsv.mockResolvedValueOnce(new Response(stockHeader))
+    vi.mocked(HTMLAnchorElement.prototype.click).mockImplementationOnce(() => {
+      throw new Error('https://example.com/account/UX-FAKE-2468')
+    })
+    const result = await save(['assetbalance'])
+    expect(result.success).toBe(false)
+    expect(vi.mocked(console.error).mock.calls.flat().some(arg => String(arg).includes('UX-FAKE-2468'))).toBe(false)
   })
 
   it('受信中に中止した場合は遅れて届いた本文を保存しない', async () => {
     const controller = new AbortController()
     let finish!: (response: Response) => void
     fetchCsv.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
-    const pending = save(controller.signal)
+    const pending = save(['assetbalance', 'fundbalance'], controller.signal)
     await vi.waitFor(() => expect(fetchCsv).toHaveBeenCalledOnce())
     controller.abort()
     expect(await pending).toMatchObject({ success: false, code: 'cancelled' })
@@ -139,7 +174,7 @@ describe('ポップアップからの複数CSV保存', () => {
         resolve()
       })
     })
-    finish(new Response('銘柄,数量'))
+    finish(new Response(stockHeader))
     await received
     expect(events).toEqual(['navigate', 'click'])
     expect(blobs).toHaveLength(0)
