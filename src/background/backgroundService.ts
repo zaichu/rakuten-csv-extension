@@ -14,9 +14,17 @@ import type {
   BackgroundMessage,
   ExtensionUpdatedMessage
 } from '../types';
+import type { PopupDownloadProgress } from '../types/extension';
 import { RakutenUtils, toActionableErrorMessage } from '../utils';
 import { DownloadStepExecutor } from './downloadStepExecutor';
 import { ExternalRequestHandler } from './externalRequestHandler';
+
+interface PopupDownload {
+  readonly tabId?: number;
+  readonly progress: PopupDownloadProgress;
+  readonly controller: AbortController;
+  readonly result: Promise<DownloadResponse>;
+}
 
 /**
  * 拡張機能の主要クラス
@@ -26,7 +34,7 @@ class RakutenCsvBackgroundService {
 
   private readonly rakutenTabs = new Set<number>();
   private activeTabId: number | undefined;
-  private readonly popupDownloads = new Map<string, { tabId?: number; controller: AbortController; completed: number; total: number }>();
+  private readonly popupDownloads = new Map<string, PopupDownload>();
 
   private readonly downloadStepExecutor = new DownloadStepExecutor({
     hasRakutenTab: (tabId) => this.rakutenTabs.has(tabId),
@@ -35,7 +43,7 @@ class RakutenCsvBackgroundService {
 
   private readonly externalRequestHandler = new ExternalRequestHandler({
     downloadRunner: this.downloadStepExecutor,
-    isTabBusy: (tabId) => this.isPopupUsingTab(tabId)
+    isTabBusy: (tabId) => Boolean(this.findPopupDownload(tabId))
   });
 
   private constructor() {
@@ -178,10 +186,20 @@ class RakutenCsvBackgroundService {
           );
           break;
 
-        case 'download-progress-request':
-          response = this.handlePopupProgress(
-            (message as unknown as { payload?: { executionId?: string } }).payload?.executionId
-          );
+        case 'download-progress-request': {
+          const entry = 'executionId' in message.payload
+            ? this.popupDownloads.get(message.payload.executionId)
+            : this.findPopupDownload(message.payload.tabId);
+          const fromOtherTab = entry?.tabId !== undefined && sender.tab?.id !== undefined && sender.tab.id !== entry.tabId &&
+            !sender.url?.startsWith('chrome-extension://');
+          response = entry && !entry.controller.signal.aborted && !fromOtherTab
+            ? { success: true, ...entry.progress }
+            : { success: false };
+          break;
+        }
+
+        case 'download-result-request':
+          response = await this.findPopupDownload(message.payload.tabId)?.result ?? null;
           break;
 
         case 'csv-intercept-result':
@@ -220,42 +238,32 @@ class RakutenCsvBackgroundService {
    * CSVダウンロードリクエスト処理
    */
   private async handleCsvDownloadRequest(message: CsvDownloadMessage): Promise<DownloadResponse> {
-    const { tabId } = message.payload;
-    if (tabId !== undefined && (this.isPopupUsingTab(tabId) || this.externalRequestHandler.isUsingTab(tabId))) {
+    const { tabId, selectedOptions } = message.payload;
+    if (tabId !== undefined && (this.findPopupDownload(tabId) || this.externalRequestHandler.isUsingTab(tabId))) {
       return { success: false, error: toActionableErrorMessage(undefined, 'already-running'), code: 'already-running' };
     }
     const executionId =
       message.payload.executionId ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const controller = new AbortController();
-    this.popupDownloads.set(executionId, {
-      tabId,
-      controller,
-      completed: 0,
-      total: message.payload.selectedOptions.length,
-    });
+    const progress = { executionId, selectedOptions, completed: 0, total: selectedOptions.length };
+    const result = this.downloadStepExecutor.executeDownloadRequest(
+      { action: 'download-csv-request', payload: { ...message.payload, executionId } },
+      undefined,
+      controller.signal,
+      (completed) => { progress.completed = completed; }
+    ).then(response => !response.success && progress.completed > 0
+      ? { ...response, completed: progress.completed }
+      : response);
+    this.popupDownloads.set(executionId, { tabId, progress, controller, result });
     try {
-      return await this.downloadStepExecutor.executeDownloadRequest(
-        {
-          action: 'download-csv-request',
-          payload: { ...message.payload, executionId },
-        },
-        undefined,
-        controller.signal,
-        (completed, total) => {
-          const entry = this.popupDownloads.get(executionId);
-          if (entry) {
-            entry.completed = completed;
-            entry.total = total;
-          }
-        }
-      );
+      return await result;
     } finally {
       this.popupDownloads.delete(executionId);
     }
   }
 
-  private isPopupUsingTab(tabId: number): boolean {
-    return [...this.popupDownloads.values()].some((download) => download.tabId === tabId);
+  private findPopupDownload(tabId: number): PopupDownload | undefined {
+    return [...this.popupDownloads.values()].find((download) => download.tabId === tabId);
   }
 
   private handlePopupCancel(executionId: string | undefined): { success: boolean } {
@@ -263,19 +271,6 @@ class RakutenCsvBackgroundService {
       this.popupDownloads.get(executionId)?.controller.abort();
     }
     return { success: true };
-  }
-
-  private handlePopupProgress(
-    executionId: string | undefined
-  ): { success: boolean; completed?: number; total?: number } {
-    if (!executionId) {
-      return { success: false };
-    }
-    const entry = this.popupDownloads.get(executionId);
-    if (!entry) {
-      return { success: false };
-    }
-    return { success: true, completed: entry.completed, total: entry.total };
   }
 
   /**

@@ -1,6 +1,5 @@
-import { test, expect, chromium } from '@playwright/test';
-import { mkdtempSync, readFileSync } from 'fs';
-import { tmpdir } from 'os';
+import { test, expect, chromium, type Page } from '@playwright/test';
+import { readFileSync } from 'fs';
 import { join, resolve } from 'path';
 
 const distPath = resolve(process.cwd(), 'dist-test');
@@ -38,20 +37,29 @@ const csv = (name: string) => readFileSync(join(process.cwd(), 'e2e/fixtures/csv
 
 test.setTimeout(60_000);
 
-test('ポップアップで複数選ぶと、選んだ種類のCSVがすべて保存される', async () => {
-  const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'rakuten-multi-save-')), {
+async function withPopup(
+  delay: number,
+  run: (fixture: { site: Page; openPopup: () => Promise<Page>; saved: string[]; requests: string[] }) => Promise<void>,
+) {
+  const context = await chromium.launchPersistentContext('', {
     channel: 'chromium',
     args: [`--disable-extensions-except=${distPath}`, `--load-extension=${distPath}`],
   });
   try {
     const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
     const site = await context.newPage();
+    const requests: string[] = [];
+    await context.route(/^https?:/, route => route.abort());
+    site.on('request', request => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith('/csv/')) requests.push(pathname.slice('/csv/'.length));
+    });
     await site.route(`${ORIGIN}/**`, async (route) => {
       const { pathname } = new URL(route.request().url());
       if (pathname.startsWith('/csv/')) {
         const name = pathname.slice('/csv/'.length);
         // 応答を待たずに次のページへ進むと、このCSVは保存されない
-        await new Promise((done) => setTimeout(done, 700));
+        await new Promise((done) => setTimeout(done, delay));
         return route.fulfill({
           contentType: 'application/octet-stream',
           headers: { 'Content-Disposition': `attachment; filename="${name}.csv"` },
@@ -68,8 +76,31 @@ test('ポップアップで複数選ぶと、選んだ種類のCSVがすべて�
     });
     await site.goto(`${ORIGIN}/`);
 
-    const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${new URL(worker.url()).host}/src/popup/index.html`);
+    const openPopup = async () => {
+      const popup = await context.newPage();
+      await popup.addInitScript((url) => {
+        const query = chrome.tabs.query.bind(chrome.tabs);
+        Object.assign(chrome.tabs, {
+          query: (filter: chrome.tabs.QueryInfo) => query(filter.active ? { url } : filter),
+        });
+      }, `${ORIGIN}/*`);
+      await popup.goto(`chrome-extension://${new URL(worker.url()).host}/src/popup/index.html`);
+      return popup;
+    };
+    await run({ site, openPopup, saved, requests });
+  } finally {
+    await context.close();
+  }
+}
+
+async function startPortfolio(popup: Page) {
+  await popup.locator('[data-category="portfolio"]').getByRole('button').click();
+  await popup.getByRole('button', { name: /CSV ダウンロード/ }).click();
+}
+
+test('ポップアップで複数選ぶと、選んだ種類のCSVがすべて保存される', async () => {
+  await withPopup(700, async ({ openPopup, saved }) => {
+    const popup = await openPopup();
     const response = await popup.evaluate(async (url) => {
       const [tab] = await chrome.tabs.query({ url });
       return chrome.runtime.sendMessage({
@@ -84,7 +115,67 @@ test('ポップアップで複数選ぶと、選んだ種類のCSVがすべて�
         (name) => `${name}.csv 中身が同じ`,
       ),
     );
-  } finally {
-    await context.close();
-  }
+  });
+});
+
+test('2件目が失敗したら、選択を変えずに再試行しても保存済みの1件目は重複しない', async () => {
+  await withPopup(0, async ({ site, openPopup, saved, requests }) => {
+    await site.route('**/csv/assetbalance_invst', route => route.fulfill({ status: 503 }), { times: 1 });
+    const popup = await openPopup();
+    await startPortfolio(popup);
+    await expect(popup.getByRole('alert')).toBeVisible();
+    const selected = await popup.locator('input:checked').evaluateAll(inputs => inputs.map(input => input.id));
+    await popup.getByRole('button', { name: /CSV ダウンロード/ }).click();
+    await expect(popup.getByRole('alert')).toContainText('保存を開始');
+    expect(selected).toEqual(['fundbalance']);
+    expect(requests).toEqual(['assetbalance_jp', 'assetbalance_invst', 'assetbalance_invst']);
+    await expect.poll(() => saved).toEqual(['assetbalance_jp.csv 中身が同じ', 'assetbalance_invst.csv 中身が同じ']);
+  });
+});
+
+test('1件目の取得中にポップアップを開き直して中止すると、遅れた応答を保存しない', async () => {
+  await withPopup(3100, async ({ site, openPopup, saved, requests }) => {
+    const popup = await openPopup();
+    const first = site.waitForRequest('**/csv/assetbalance_jp');
+    await startPortfolio(popup);
+    const request = await first;
+    await popup.close();
+    const reopened = await openPopup();
+    await expect(reopened.locator('input:checked')).toHaveCount(2);
+    await expect(reopened.getByRole('button', { name: /1\/2/ })).toBeDisabled();
+    await reopened.getByRole('button', { name: '中止' }).click();
+    await expect(reopened.getByRole('alert')).toContainText('中止');
+    await (await request.response())?.finished();
+    await expect(site.waitForEvent('download', { timeout: 500 })).rejects.toThrow(/Timeout/);
+    expect(requests).toEqual(['assetbalance_jp']);
+    expect(saved).toEqual([]);
+  });
+});
+
+test('1件目の応答待ちでサービスワーカーが停止すると、再起動後も保存しない', async () => {
+  await withPopup(2900, async ({ site, openPopup, saved, requests }) => {
+    const popup = await openPopup();
+    const session = await site.context().newCDPSession(popup);
+    const states: string[] = [];
+    session.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
+      for (const version of versions) {
+        if (version.scriptURL.endsWith('/background.js')) states.push(version.runningStatus);
+      }
+    });
+    await session.send('ServiceWorker.enable');
+    const first = site.waitForRequest('**/csv/assetbalance_jp');
+    await startPortfolio(popup);
+    const request = await first;
+    await session.send('ServiceWorker.stopAllWorkers');
+    await expect.poll(() => states).toContain('stopped');
+    await popup.evaluate(() => chrome.runtime.sendMessage({
+      action: 'download-progress-request', payload: { executionId: 'probe' },
+    }));
+    await expect.poll(() => states.at(-1)).toBe('running');
+    await expect(popup.getByRole('alert')).toContainText(/中断.*保存/);
+    await (await request.response())?.finished();
+    await expect(site.waitForEvent('download', { timeout: 500 })).rejects.toThrow(/Timeout/);
+    expect(requests).toEqual(['assetbalance_jp']);
+    expect(saved).toEqual([]);
+  });
 });

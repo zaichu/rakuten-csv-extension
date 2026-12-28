@@ -32,6 +32,9 @@ export function toActionableErrorMessage(error?: string, code?: string): string 
   if (code === 'cancelled' || message.includes('取得を中止しました')) {
     return '取得を中止しました';
   }
+  if (code === 'interrupted') {
+    return '取得が中断されました。保存済みのCSVを確認し、未取得の種類だけを選んでもう一度お試しください。';
+  }
   if (message.includes('もう一度お試しください') || message.includes('再読み込みして')) {
     return message;
   }

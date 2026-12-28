@@ -299,6 +299,15 @@ describe('useCsvDownload エラー文言', () => {
     expect(String((response as unknown as { error?: string }).error)).toContain('再読み込み')
   })
 
+  it('取得中にバックグラウンドとの通信が切れたら中断と保存状況の確認を案内する', async () => {
+    mockSendMessage.mockRejectedValue(new Error('The message channel closed before a response was received.'))
+    const { result } = renderHook(() => useCsvDownload())
+    await act(async () => {
+      const response = await result.current.downloadCsv(new Set(['assetbalance']))
+      expect(response.error).toMatch(/中断.*保存/)
+    })
+  })
+
   it('実行環境が無効化されたときは再読み込み案内になる', async () => {
     mockSendMessage.mockRejectedValue(new Error('Extension context invalidated.'))
 

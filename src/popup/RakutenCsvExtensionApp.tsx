@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import {
   Header,
   Footer,
@@ -13,7 +13,7 @@ import {
 } from '../components';
 import { useApplicationMessage, useCsvDownload } from '../hooks';
 import { RakutenUtils } from '../utils';
-import type { CsvDownloadType } from '../types';
+import type { CsvDownloadType, DownloadResponse } from '../types';
 import type { DownloadCategory } from '../components/downloadOptions';
 
 /**
@@ -27,6 +27,7 @@ const RakutenCsvExtensionApp: React.FC = () => {
   const {
     isDownloading,
     currentOperation,
+    reconnect,
     downloadCsv,
     cancelDownload
   } = useCsvDownload();
@@ -36,6 +37,21 @@ const RakutenCsvExtensionApp: React.FC = () => {
     new Set()
   );
 
+  const finishDownload = useCallback((result: DownloadResponse) => {
+    if (result.success) {
+      showSuccess('保存を開始しました');
+      setSelectedOptions(new Set());
+      return;
+    }
+    const { completed = 0 } = result;
+    if (completed > 0) {
+      setSelectedOptions(prev => new Set([...prev].slice(completed)));
+    }
+    const saved = completed > 0 ? `${completed}件の保存を開始しました。` : '';
+    showError(saved + (result.error || 'ダウンロードに失敗しました'));
+  }, [showError, showSuccess]);
+
+  useEffect(() => reconnect(setSelectedOptions, finishDownload), [reconnect, finishDownload]);
 
   /**
    * 個別チェックボックスの変更処理
@@ -100,18 +116,11 @@ const RakutenCsvExtensionApp: React.FC = () => {
     }
 
     try {
-      const result = await downloadCsv(selectedOptions);
-
-      if (result.success) {
-        showSuccess('保存を開始しました');
-        setSelectedOptions(new Set());
-      } else {
-        showError(result.error || 'ダウンロードに失敗しました');
-      }
+      finishDownload(await downloadCsv(selectedOptions));
     } catch (error) {
       showError(error instanceof Error ? error.message : '予期しないエラーが発生しました');
     }
-  }, [selectedOptions, downloadCsv, clearMessage, showError, showSuccess]);
+  }, [selectedOptions, downloadCsv, clearMessage, showError, finishDownload]);
 
   /**
    * 楽天証券ページを開く
