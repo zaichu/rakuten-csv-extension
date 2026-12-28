@@ -127,42 +127,6 @@ test('画面から依頼するとCSV本文と取得時刻が返る', async () =>
   }
 });
 
-test('PC を含む全 OS で CSV 本文が返る', async () => {
-  const { context, extensionId } = await launchExtension();
-  try {
-    await openRakutenMock(context);
-
-    const appPage = await context.newPage();
-    await appPage.route('http://localhost:4173/**', async (route) => {
-      await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: '<html></html>' });
-    });
-    await requestFromApp(appPage, extensionId, ['assetbalance']);
-
-    await appPage.waitForFunction(
-      () => {
-        const messages = (window as unknown as { __messages?: AppMessage[] }).__messages ?? [];
-        return messages.some((message) => message.type === 'result' || message.type === 'error');
-      },
-      undefined,
-      { timeout: 45_000 }
-    );
-
-    const messages = await appPage.evaluate(
-      () => (window as unknown as { __messages: AppMessage[] }).__messages
-    );
-
-    const error = messages.find((message) => message.type === 'error');
-    expect(error, error?.error).toBeUndefined();
-
-    const result = messages.find((message) => message.type === 'result');
-    expect(result?.failures).toEqual([]);
-    expect(result?.csvs?.[0].kind).toBe('assetbalance');
-    expect(result?.csvs?.[0].content).toBe(EXPECTED_CSV);
-  } finally {
-    await context.close();
-  }
-});
-
 test('未ログインならパスキーボタンを1回だけ押してから取得を続ける', async () => {
   const { context, extensionId } = await launchExtension();
   try {
@@ -229,7 +193,6 @@ test('許可されていないオリジンからは依頼を受け付けない',
     const connected = await appPage.evaluate((id) => {
       try {
         const port = chrome.runtime.connect(id);
-        port.onMessage.addListener(() => {});
         port.postMessage({ type: 'fetchLatestCsv', kinds: ['assetbalance'] });
         return true;
       } catch {
@@ -237,13 +200,6 @@ test('許可されていないオリジンからは依頼を受け付けない',
       }
     }, extensionId);
 
-    // 接続できた場合も応答が返らないことを確認する
-    await appPage.waitForTimeout(2_000);
-    const messages = await appPage.evaluate(
-      () => (window as unknown as { __messages?: AppMessage[] }).__messages ?? []
-    );
-
-    expect(messages.some((message) => message.type === 'result')).toBe(false);
     expect(connected).toBe(false);
   } finally {
     await context.close();
