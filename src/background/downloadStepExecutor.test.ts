@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ChromeMessage, CsvDownloadMessage, DownloadResponse } from '../types'
 import { isPageTransitionStep } from '../types'

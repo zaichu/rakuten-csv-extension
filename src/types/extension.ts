@@ -46,12 +46,6 @@ export type CsvSelectorsForSteps<S extends readonly CsvDownloadStep[]> =
     ? CsvSelectors
     : CsvSelectors & { readonly [K in CsvStepSelectorKeys<S[number]>]-?: string };
 
-export const PAGE_TRANSITION_STEPS: ReadonlySet<CsvDownloadStep> = new Set(
-  (Object.keys(CSV_DOWNLOAD_STEP_DEFINITIONS) as CsvDownloadStep[]).filter(
-    (step) => CSV_DOWNLOAD_STEP_DEFINITIONS[step].isPageTransition
-  )
-);
-
 export function isPageTransitionStep(step: CsvDownloadStep): boolean {
   return CSV_DOWNLOAD_STEP_DEFINITIONS[step]?.isPageTransition ?? false;
 }

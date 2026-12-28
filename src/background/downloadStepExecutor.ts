@@ -9,6 +9,7 @@ import type {
   CsvDownloadStep
 } from '../types';
 import { isPageTransitionStep, CSV_DOWNLOAD_STEP_DEFINITIONS } from '../types';
+import { CSV_DOWNLOAD_CONFIGS } from '../config/csvDownloadConfigs';
 import { RakutenUtils, withTimeout, sleep, waitForTabComplete, sendTabMessageWithTimeout, toActionableErrorMessage, toActionableErrorCode } from '../utils';
 import { raceWithAbort } from './raceWithAbort';
 
@@ -227,7 +228,7 @@ export class DownloadStepExecutor {
     reportStep?: StepTimingReporter,
     signal?: AbortSignal
   ): Promise<DownloadResponse> {
-    const config = RakutenUtils.getCsvDownloadConfig(downloadType);
+    const config = CSV_DOWNLOAD_CONFIGS[downloadType];
 
     if (!config) {
       return {

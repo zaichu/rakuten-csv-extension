@@ -1,9 +1,5 @@
-import type { CsvDownloadConfig, CsvDownloadType } from '../types';
-import { CSV_DOWNLOAD_CONFIGS } from '../config/csvDownloadConfigs';
-
 /**
  * 楽天証券関連のユーティリティクラス
- * サイト固有の機能とCSVダウンロード設定を提供
  */
 export class RakutenUtils {
   /** 楽天証券のトップページ（未ログイン時はログイン画面へ遷移する） */
@@ -63,12 +59,5 @@ export class RakutenUtils {
       console.error('証券Webページを開けませんでした:', error);
       throw error;
     }
-  }
-
-  /**
-   * CSVダウンロード設定を取得
-   */
-  static getCsvDownloadConfig(downloadType: CsvDownloadType): CsvDownloadConfig | null {
-    return CSV_DOWNLOAD_CONFIGS[downloadType] || null;
   }
 }

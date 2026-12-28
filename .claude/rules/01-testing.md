@@ -11,7 +11,7 @@
 
 ```bash
 npm run lint          # ESLint
-npx tsc --noEmit      # 型チェック
+npx tsc -b            # 型チェック
 npm run test          # Vitest 単体テスト
 npm run test:e2e      # ビルド + Playwright E2E
 ```
@@ -20,4 +20,4 @@ npm run test:e2e      # ビルド + Playwright E2E
 
 ## CI
 
-`.github/workflows/ci.yml` が `lint`・`typecheck`・`unit`・`e2e(ビルド+Playwright)` を並列実行し、集約ジョブ `Build and Test` で合否をまとめる。
+`.github/workflows/ci.yml` が `lint`・`unit`・`e2e(ビルド+Playwright)` を並列実行し、集約ジョブ `Build and Test` で合否をまとめる。型チェックはビルドの `tsc -b` で行う。
