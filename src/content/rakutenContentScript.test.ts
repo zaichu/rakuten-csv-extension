@@ -461,6 +461,24 @@ describe('rakutenContentScript ステップ実行', () => {
       expect(csvClick).not.toHaveBeenCalled()
     })
 
+    it('表示ボタンを待つ間に全期間が解除されたら検索しない', async () => {
+      vi.useFakeTimers()
+      const selectors = { periodRadio: '#period', displayButton: '#display' }
+      document.body.innerHTML = '<input type="radio" id="period">'
+      expect((await singleStep('select-period', selectors)).success).toBe(true)
+
+      const pending = singleStep('display-data', selectors)
+      await vi.advanceTimersByTimeAsync(20)
+      document.body.innerHTML = '<input type="radio" id="period"><button id="display"></button>'
+      const display = document.querySelector('button')!
+      makeInteractable(display)
+      const click = vi.spyOn(display, 'click')
+      await vi.runAllTimersAsync()
+
+      expect(await pending).toMatchObject({ success: false, step: 'display-data' })
+      expect(click).not.toHaveBeenCalled()
+    })
+
     it('同一ページ内の連続ステップが成功する', async () => {
       const period = document.createElement('input')
       period.type = 'radio'

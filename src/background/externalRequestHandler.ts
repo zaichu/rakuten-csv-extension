@@ -731,24 +731,24 @@ export class ExternalRequestHandler {
     if (tabs.length < 2) return tabs[0];
 
     const candidates = [...tabs.filter(tab => tab.active), ...tabs.filter(tab => !tab.active)];
-    const checks = candidates.map(tab => this.hasDownloadMenu(tab, kinds[0]));
+    const checks = candidates.map(tab => this.checkDownloadMenu(tab, kinds[0]));
+    let loginTab: chrome.tabs.Tab | undefined;
     for (const [index, check] of checks.entries()) {
-      if (await check) return candidates[index];
+      const response = await check;
+      if (response?.success === true) return candidates[index];
+      if (response?.code === 'login-required') loginTab ??= candidates[index];
     }
-    return candidates[0];
+    return loginTab ?? candidates[0];
   }
 
-  /** 公開ページにもログイン画面の特徴はないため、取得対象のメニューの有無でログイン済みのタブを見分ける */
-  private async hasDownloadMenu(tab: chrome.tabs.Tab, kind: CsvDownloadType): Promise<boolean> {
-    if (tab.id === undefined) {
-      return false;
-    }
+  private async checkDownloadMenu(tab: chrome.tabs.Tab, kind: CsvDownloadType): Promise<DownloadResponse | undefined> {
+    if (tab.id === undefined) return undefined;
     const message: CheckCsvDownloadStepInstruction = {
       action: 'check-csv-download-step',
       payload: { step: 'navigate-to-page', selectors: CSV_DOWNLOAD_CONFIGS[kind].selectors },
     };
     const response = await this.sendToContentScript(tab.id, message);
-    return (response as DownloadResponse | undefined)?.success === true;
+    return response as DownloadResponse | undefined;
   }
 
   private async focusTab(tab: chrome.tabs.Tab): Promise<void> {

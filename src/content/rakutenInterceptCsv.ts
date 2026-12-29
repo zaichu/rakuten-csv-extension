@@ -277,7 +277,6 @@ function patchClickListener(): void {
       return;
     }
     event.preventDefault();
-    const href = target.href;
     const nonce = currentNonce;
     const tryFetchAnchor = (attempts: number): void => {
       if (!armed || currentNonce !== nonce) {
@@ -287,7 +286,7 @@ function patchClickListener(): void {
         setTimeout(() => tryFetchAnchor(attempts + 1), 0);
         return;
       }
-      void runFetch('anchor', href, 'GET', undefined, nonce, target.download);
+      void runFetch('anchor', target.href, 'GET', undefined, nonce, target.download);
     };
     setTimeout(() => tryFetchAnchor(0), 0);
   };
