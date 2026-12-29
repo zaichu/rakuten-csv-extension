@@ -103,7 +103,7 @@ function createHandler(
           ok: true,
           content: responses[kind]?.content ?? headers[kind],
           contentType: 'text/csv',
-          status: 200,
+          status: responses[kind]?.status ?? 200,
           requestType: 'anchor',
           method: 'GET',
         })
@@ -528,15 +528,23 @@ describe('externalRequestHandler', () => {
       expect(vi.mocked(runner.executeDownloadRequest).mock.calls[0][0].payload.tabId).toBe(TARGET_TAB_ID)
     })
 
-    it('複数あるときは取得対象のメニューがあるタブを使う', async () => {
+    it.each([
+      ['公開ページ', 'メニュー', TARGET_TAB_ID],
+      ['ログイン画面', 'メニュー', TARGET_TAB_ID],
+      ['公開ページ', 'ログイン画面', TARGET_TAB_ID],
+      ['公開ページ', '公開ページ', 41],
+    ] as const)('先頭が%s、次が%sならタブ%dを使う', async (first, second, expectedId) => {
       vi.mocked(chrome.tabs.query).mockResolvedValue([
         { id: 41, windowId: 3, active: true, url: 'https://www.rakuten-sec.co.jp/' },
         { id: TARGET_TAB_ID, windowId: 3, active: false, url: RAKUTEN_URL },
       ] as chrome.tabs.Tab[])
       setTabsSendMessageImpl((tabId, message, callback) => {
-        callback?.(message.action === 'check-login-state'
-          ? { success: true, loggedIn: true }
-          : { success: tabId === TARGET_TAB_ID })
+        if (message.action === 'check-csv-download-step') {
+          const page = tabId === 41 ? first : second
+          callback?.({ success: page === 'メニュー', code: page === 'ログイン画面' ? 'login-required' : undefined })
+        } else {
+          callback?.({ success: true, loggedIn: true })
+        }
       })
       const { handler, runner } = createHandler()
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
@@ -544,7 +552,7 @@ describe('externalRequestHandler', () => {
       listeners[0]({ type: 'fetchLatestCsv', kinds: ['dividend'] })
 
       expect((await waitForMessage<FetchLatestCsvResult>(posted, isResult)).csvs).toHaveLength(1)
-      expect(vi.mocked(runner.executeDownloadRequest).mock.calls[0][0].payload.tabId).toBe(TARGET_TAB_ID)
+      expect(vi.mocked(runner.executeDownloadRequest).mock.calls[0][0].payload.tabId).toBe(expectedId)
     })
 
     it('ポップアップからの取得が使っているタブでは始めない', async () => {
@@ -714,6 +722,20 @@ describe('externalRequestHandler', () => {
         reason: 'CSVの取得に失敗しました。楽天証券のタブを開いたまま、もう一度お試しください。',
       })
       expect(result.csvs.map((csv) => csv.kind)).toEqual(['assetbalance'])
+    })
+
+    it('HTTP 206 は正しい見出しと明細があっても証券Webに返さず、次の種類を取得する', async () => {
+      const { handler } = createHandler({
+        assetbalance: { success: true, status: 206, content: CSV_CONTENT + '1234,10\n' },
+      })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance', 'fundbalance'] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      expect(result.csvs.map(csv => csv.kind)).toEqual(['fundbalance'])
+      expect(result.failures).toMatchObject([{ kind: 'assetbalance', code: 'intercept-missing' }])
+      expect(posted).not.toContainEqual({ type: 'progress', state: 'completed', kind: 'assetbalance' })
     })
 
     it('CSV取得で401が返ったら残りの種類もログイン切れとして打ち切る', async () => {

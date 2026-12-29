@@ -26,7 +26,7 @@ export function validateCsvResponse(response: DownloadResponse, kind: CsvDownloa
   if (response.status === 401) {
     return { success: false, code: 'login-required' };
   }
-  if (!response.success || !response.content) {
+  if (!response.success || response.status === 206 || !response.content) {
     return { success: false, code: 'intercept-missing', error: response.error };
   }
   if (isHtmlResponse(response.content, response.contentType)) {

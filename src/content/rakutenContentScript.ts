@@ -42,7 +42,7 @@ async function saveCsv(result: InterceptResult, kind: CsvDownloadType, execution
   }, kind);
   if (!checked.success) return { success: false, code: checked.code };
   if (
-    !(buffer instanceof ArrayBuffer) || status === 206 || contentType?.toLowerCase().includes('json') ||
+    !(buffer instanceof ArrayBuffer) || contentType?.toLowerCase().includes('json') ||
     (filename && !/\.csv$/i.test(filename))
   ) {
     return { success: false, code: 'intercept-missing' };
@@ -535,12 +535,15 @@ class RakutenCsvExtension {
     this.throwIfAborted(signal);
 
     if (step !== 'download-csv') {
-      const result = this.clickElementSafely(element, actionName, selector);
-      if (step === 'select-period' && result.success) {
-        const radio = element instanceof HTMLLabelElement ? element.control : element;
-        if (!(radio instanceof HTMLInputElement) || radio.type !== 'radio' || !radio.isConnected || !radio.checked) {
+      if (step === 'display-data' && selectors.periodRadio) {
+        const period = this.findMatchingElement(selectors.periodRadio, false);
+        if (!this.isAllPeriodSelected(period?.element)) {
           return { success: false, error: '全期間を選択できませんでした' };
         }
+      }
+      const result = this.clickElementSafely(element, actionName, selector);
+      if (step === 'select-period' && result.success && !this.isAllPeriodSelected(element)) {
+        return { success: false, error: '全期間を選択できませんでした' };
       }
       return result;
     }
@@ -564,6 +567,11 @@ class RakutenCsvExtension {
       success: true,
       contentTimings: [{ phase: 'button-found', durationMs }],
     };
+  }
+
+  private isAllPeriodSelected(element: Element | undefined): boolean {
+    const radio = element instanceof HTMLLabelElement ? element.control : element;
+    return radio instanceof HTMLInputElement && radio.type === 'radio' && radio.isConnected && radio.checked;
   }
 
   /**

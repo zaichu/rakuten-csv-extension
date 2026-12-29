@@ -494,6 +494,22 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
     expect(options.body).toBe('btn=go')
   })
 
+  it('クリックで保存先が更新されたら新しいリンクだけを取得する', async () => {
+    vi.useFakeTimers()
+    const fetchSpy = vi.fn().mockResolvedValue(new Response('csv'))
+    vi.stubGlobal('fetch', fetchSpy)
+    document.body.innerHTML = '<a href="/old.csv"></a>'
+    const anchor = document.querySelector('a')!
+    anchor.onclick = () => { anchor.href = '/fresh.csv' }
+
+    arm('rewrite')
+    anchor.click()
+    await vi.runAllTimersAsync()
+
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(fetchSpy).toHaveBeenCalledWith(new URL('/fresh.csv', location.href).href, expect.anything())
+  })
+
   it('anchor の onclick が requestSubmit しても fetch は1回でフォーム要求を使う', async () => {
     vi.useFakeTimers()
     const fetchSpy = vi.fn().mockResolvedValue(
