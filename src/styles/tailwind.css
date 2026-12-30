@@ -13,8 +13,8 @@
     background-color: #f0f4f8;
   }
 
-  /* Chrome がポップアップの初期サイズを決める前に画面に合わせると、最小の 25px 四方で開く。 */
-  @media (width > 25px) {
+  /* 最初の小さな窓に中身を合わせると窓が広がらないため、操作できる広さになってから画面に合わせる。 */
+  @media (width >= 320px) and (height >= 400px) {
     .popup-container {
       max-width: 100%;
       max-height: 100dvh;
