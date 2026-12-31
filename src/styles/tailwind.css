@@ -47,7 +47,7 @@
   }
 
   .link-row {
-    @apply flex items-center gap-2 p-2 cursor-pointer text-blue-600 select-none rounded-md border border-blue-100 bg-white;
+    @apply flex items-center p-2 cursor-pointer text-blue-600 select-none rounded-md border border-blue-100 bg-white;
     font-weight: 500;
     line-height: 1.3;
     border-left: 3px solid #bf0000;
@@ -63,6 +63,7 @@
   }
 
   .link-text {
+    @apply ml-2;
     text-wrap: balance;
     text-decoration: underline;
     text-decoration-color: rgba(37, 99, 235, 0.25);
@@ -131,11 +132,11 @@
 
   /* ── Option rows (checkbox + label) ─────────────────────── */
   .option-row {
-    @apply flex items-center gap-2 px-2 py-1 rounded only:pr-0;
+    @apply flex items-center gap-1 px-2 py-1 rounded only:pr-0;
   }
   @media (320px <= width < 350px) {
     .link-row, .option-row {
-      @apply gap-1 px-1;
+      @apply px-1;
     }
   }
   .option-row:hover {
