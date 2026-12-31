@@ -225,7 +225,7 @@ const RakutenCsvExtensionApp: React.FC = () => {
         })}
       </main>
 
-      <div className="shrink-0 px-3 pb-3">
+      <div className="shrink-0 px-3 pb-3 sticky bottom-0 bg-[#f0f4f8]">
         {/* ダウンロードボタン */}
         <div className="mb-2 mt-1 flex gap-2">
           <button

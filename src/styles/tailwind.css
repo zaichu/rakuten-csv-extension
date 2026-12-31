@@ -6,7 +6,7 @@
     @apply flex flex-col text-slate-900 box-border;
     width: 350px;
     max-height: 600px;
-    overflow: hidden;
+    overflow: clip;
     font-size: 13.5px;
     font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo UI", Meiryo, system-ui, -apple-system, sans-serif;
     font-feature-settings: "palt" 1;
@@ -17,7 +17,6 @@
   @media (width >= 320px) and (height >= 400px) {
     .popup-container {
       max-width: 100%;
-      max-height: var(--popup-height-limit, 600px);
       @media (pointer: coarse) {
         max-height: 100dvh;
       }
