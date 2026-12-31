@@ -109,8 +109,6 @@ test('全選択で取得を開始した位置のまま中止と成功通知が�
     await expect(popup.getByRole('button', { name: '中止' })).toBeInViewport({ ratio: 1 });
     const result = popup.getByRole('alert');
     await expect(result).toContainText('保存を開始', { timeout: 30_000 });
-    const height = await popup.locator('.popup-container').evaluate(el => el.clientHeight);
-    await popup.setViewportSize({ width: 380, height: Math.min(height, 600) });
     await expect(result).toBeInViewport({ ratio: 1 });
   });
 });

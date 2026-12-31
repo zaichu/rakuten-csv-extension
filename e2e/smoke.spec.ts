@@ -27,6 +27,7 @@ async function fitPopup(page: Page) {
   for (let i = 0; i < 3; i++) {
     const size = await popup.evaluate((el: HTMLElement) => ({ width: el.offsetWidth, height: el.offsetHeight }));
     await page.setViewportSize(size);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
   }
   const size = page.viewportSize()!;
   expect(size.width).toBe(350);
@@ -48,8 +49,18 @@ async function startDownload(page: Page) {
 }
 
 async function failDownload(page: Page) {
-  await page.evaluate(() => window.dispatchEvent(new Event('fail-download')));
+  // ブラウザが窓の拡大に使う、通知が追加された直後の高さを記録する。
+  const height = await page.locator('.popup-container').evaluate(popup => new Promise<number>(resolve => {
+    const observer = new MutationObserver(() => {
+      if (!popup.querySelector('[role="alert"]')) return;
+      observer.disconnect();
+      resolve(popup.clientHeight);
+    });
+    observer.observe(popup, { childList: true, subtree: true });
+    window.dispatchEvent(new Event('fail-download'));
+  }));
   await expect(page.getByRole('alert')).toContainText(/2件.*バックグラウンド/);
+  return height;
 }
 
 for (const [width, height] of [[25, 25], [42, 42], [319, 200], [600, 42]]) {
@@ -61,11 +72,26 @@ for (const [width, height] of [[25, 25], [42, 42], [319, 200], [600, 42]]) {
     await startDownload(page);
     expect(await fitPopup(page)).toBe(idleHeight);
 
-    await failDownload(page);
+    const resultHeight = await failDownload(page);
+    await page.setViewportSize({ width: 350, height: resultHeight });
+    await expect.poll(() => page.locator('.popup-container').evaluate(el => el.clientHeight)).toBe(resultHeight);
     expect(await fitPopup(page)).toBeGreaterThan(idleHeight);
     await expect(page.getByRole('alert')).toBeInViewport({ ratio: 1 });
   });
 }
+
+test('PC の窓が広がらなくても一覧だけがスクロールし、中止と結果が見える', async ({ page }) => {
+  await page.setViewportSize({ width: 350, height: 420 });
+  await page.goto('/src/popup/index.html');
+  const main = page.getByRole('main');
+  await expect.poll(() => main.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await startDownload(page);
+  await main.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(page.getByRole('button', { name: '中止' })).toBeInViewport({ ratio: 1 });
+  await failDownload(page);
+  await expect(page.getByRole('alert')).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(420);
+});
 
 test.describe('スマホ', () => {
   test.use({ isMobile: true, hasTouch: true });

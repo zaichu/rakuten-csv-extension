@@ -17,7 +17,7 @@
   @media (width >= 320px) and (height >= 400px) {
     .popup-container {
       max-width: 100%;
-      /* PC は結果表示後も窓を広げられるよう、タッチ端末だけ画面の高さに合わせる。 */
+      max-height: var(--popup-height-limit, 600px);
       @media (pointer: coarse) {
         max-height: 100dvh;
       }
