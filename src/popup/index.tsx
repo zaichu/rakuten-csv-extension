@@ -12,7 +12,7 @@ if (!root) {
 
 root.id = 'crx-popup-root';
 
-function fitPopupHeight() {
+const fitPopupHeight = () => {
   const height = window.innerHeight;
   if (root.offsetHeight <= height) return;
 
@@ -22,7 +22,7 @@ function fitPopupHeight() {
       root.style.setProperty('--popup-height-limit', `${height}px`);
     }
   });
-}
+};
 
 new ResizeObserver(fitPopupHeight).observe(root);
 window.addEventListener('resize', () => {
