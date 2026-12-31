@@ -227,7 +227,7 @@ const RakutenCsvExtensionApp: React.FC = () => {
 
       <div className="shrink-0 px-3 pb-3">
         {/* ダウンロードボタン */}
-        <div className="mb-2 mt-1">
+        <div className="mb-2 mt-1 flex gap-2">
           <button
             className={selectedOptions.size > 0 && !isDownloading ? 'cta-active' : 'cta-disabled'}
             onClick={handleDownload}
@@ -238,7 +238,7 @@ const RakutenCsvExtensionApp: React.FC = () => {
           </button>
           {isDownloading && (
             <button
-              className="cta-active"
+              className="cta-active w-[72px] shrink-0"
               onClick={cancelDownload}
               type="button"
             >
