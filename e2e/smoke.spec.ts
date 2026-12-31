@@ -85,6 +85,24 @@ for (const height of [420, 480]) {
   });
 }
 
+test('低いPCの窓でTab移動した取引履歴の選択肢が操作欄に隠れない', async ({ page }) => {
+  await page.setViewportSize({ width: 350, height: 420 });
+  await page.goto('/src/popup/index.html');
+  const transaction = page.locator('[data-category="transaction"]');
+  const options = transaction.getByRole('checkbox');
+  await expect(options).toHaveCount(2);
+  await transaction.getByRole('button').focus();
+  for (const option of await options.all()) {
+    await page.keyboard.press('Tab');
+    await expect(option).toBeFocused();
+    await expect(option).toBeInViewport({ ratio: 1 });
+    expect(await option.evaluate(el => {
+      const { left, width, bottom } = el.getBoundingClientRect();
+      return document.elementFromPoint(left + width / 2, bottom - 1) === el;
+    })).toBe(true);
+  }
+});
+
 test.describe('スマホ', () => {
   test.use({ isMobile: true, hasTouch: true });
   for (const [width, height] of [[320, 400], [390, 844]]) {
