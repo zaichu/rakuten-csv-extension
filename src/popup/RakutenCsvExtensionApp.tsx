@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   Header,
   Footer,
@@ -21,6 +21,7 @@ import type { DownloadCategory } from '../components/downloadOptions';
  * 完全にリファクタリングされたバージョン
  */
 const RakutenCsvExtensionApp: React.FC = () => {
+  const actionsRef = useRef<HTMLDivElement>(null);
   const { message, showError, showSuccess, clearMessage } = useApplicationMessage({
     autoCloseDuration: 3000
   });
@@ -140,6 +141,16 @@ const RakutenCsvExtensionApp: React.FC = () => {
     }
   }, []);
 
+  const handleMainFocus = ({ target }: React.FocusEvent<HTMLElement>) => {
+    const actions = actionsRef.current;
+    if (!actions || !target.matches(':focus-visible')) return;
+
+    const item = target.closest('.option-row') ?? target;
+    if (item.getBoundingClientRect().bottom > actions.getBoundingClientRect().top) {
+      item.scrollIntoView({ block: 'start' });
+    }
+  };
+
   const handleLinkKeyDown = useCallback(
     (handler: () => void) => (e: React.KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -167,7 +178,7 @@ const RakutenCsvExtensionApp: React.FC = () => {
     <div className="popup-container">
       <Header title="楽天証券 CSV取得ツール" icon="📈" />
 
-      <main className="popup-main">
+      <main className="popup-main" onFocus={handleMainFocus}>
         {/* クイックアクション */}
         <div className="quick-actions">
           <div
@@ -225,9 +236,9 @@ const RakutenCsvExtensionApp: React.FC = () => {
         })}
       </main>
 
-      <div className="shrink-0 px-3 pb-3">
+      <div ref={actionsRef} className="shrink-0 px-3 pb-3 sticky bottom-0 bg-[#f0f4f8]">
         {/* ダウンロードボタン */}
-        <div className="mb-2 mt-1">
+        <div className="mb-2 mt-1 flex gap-2">
           <button
             className={selectedOptions.size > 0 && !isDownloading ? 'cta-active' : 'cta-disabled'}
             onClick={handleDownload}
@@ -238,7 +249,7 @@ const RakutenCsvExtensionApp: React.FC = () => {
           </button>
           {isDownloading && (
             <button
-              className="cta-active"
+              className="cta-active w-[72px] shrink-0"
               onClick={cancelDownload}
               type="button"
             >
