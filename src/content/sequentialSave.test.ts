@@ -91,20 +91,33 @@ describe('ポップアップからのCSV保存', () => {
   })
 
   it.each([
-    new Response('error', { status: 503 }),
-    new Response(stockHeader, { status: 206 }),
-    new Response(new Uint8Array([...new TextEncoder().encode(stockHeader), 0x82])),
-    new Response('銘柄,数'),
-    new Response('error', { headers: { 'Content-Disposition': 'attachment; filename=error.html' } }),
-    new Response('<html>ログイン</html>'),
-    new Response(''),
-    new Response('{"error":true}', { headers: { 'Content-Type': 'application/json' } }),
-    new Response(new ReadableStream({ start(controller) { controller.error(new Error('中断')) } })),
-  ])('先頭のCSVを受け取れないときは種類を伝えて停止する %#', async response => {
+    ['HTTP 503', 'intercept-missing', new Response(stockHeader, { status: 503 })],
+    ['部分応答', 'intercept-missing', new Response(stockHeader, { status: 206 })],
+    ['末尾の文字が不完全', 'intercept-missing', new Response(new Uint8Array([...new TextEncoder().encode(stockHeader), 0x82]))],
+    ['HTML本文', 'intercept-missing', new Response('<html>ログイン</html>')],
+    ['空の本文', 'intercept-missing', new Response('')],
+    ['受信中断', 'intercept-missing', new Response(new ReadableStream({
+      start(controller) { controller.error(new Error('中断')) },
+    }))],
+    ['拡張子が .html', 'intercept-missing', new Response(stockHeader, {
+      headers: { 'Content-Disposition': 'attachment; filename=error.html' },
+    })],
+    ['形式がJSON', 'intercept-missing', new Response(stockHeader, {
+      headers: { 'Content-Type': 'application/json' },
+    })],
+    ['見出し不足', 'csv-kind-mismatch', new Response('銘柄,数')],
+    ['JSON本文', 'csv-kind-mismatch', new Response('{"error":true}', {
+      headers: { 'Content-Type': 'application/json' },
+    })],
+    ['ファイル名が正しくても別の種類の見出し', 'csv-kind-mismatch', new Response(fundHeader, {
+      headers: { 'Content-Disposition': 'attachment; filename="assetbalance_jp.csv"' },
+    })],
+  ] as const)('先頭のCSVが保存できないときは種類を伝えて停止する（%s）', async (_, code, response) => {
     fetchCsv.mockResolvedValueOnce(response)
     const result = await save()
-    expect(result.success).toBe(false)
+    expect(result).toMatchObject({ success: false, code })
     expect(result.error).toContain('保有銘柄')
+    if (code === 'csv-kind-mismatch') expect(result.error).toContain('見出し')
     expect(events).toEqual(['navigate', 'click'])
     expect(blobs).toHaveLength(0)
   })
@@ -149,17 +162,6 @@ describe('ポップアップからのCSV保存', () => {
     const result = await save(kinds)
     expect(result).toMatchObject({ success: false, code: 'login-required' })
     expect(result.error).toContain('ログイン')
-    expect(events).toEqual(['navigate', 'click'])
-    expect(blobs).toHaveLength(0)
-  })
-
-  it('ファイル名が正しくても別の種類の見出しなら保存せずに停止する', async () => {
-    fetchCsv.mockResolvedValueOnce(new Response(fundHeader, {
-      headers: { 'Content-Disposition': 'attachment; filename="assetbalance_jp.csv"' },
-    }))
-    const result = await save()
-    expect(result.success).toBe(false)
-    expect(result.error).toContain('見出し')
     expect(events).toEqual(['navigate', 'click'])
     expect(blobs).toHaveLength(0)
   })

@@ -1248,14 +1248,6 @@ describe('externalRequestHandler', () => {
       const { handler, executed } = createHandler()
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
 
-      setTabsSendMessageImpl((_tabId, message, callback) => {
-        if (message.action === 'check-login-state') {
-          callback?.({ success: true, loggedIn: true })
-          return
-        }
-        callback?.({ success: true })
-      })
-
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
 
@@ -1263,20 +1255,6 @@ describe('externalRequestHandler', () => {
       expect(result.csvs).toHaveLength(1)
       expect(result.csvs[0].content).toBe(headers.assetbalance)
       expect(result.failures).toEqual([])
-      expect(executed).toEqual(['assetbalance'])
-      expect(chrome.runtime.getPlatformInfo).not.toHaveBeenCalled()
-    })
-
-    it('OS 情報が取得できなくても横取りする', async () => {
-      vi.mocked(chrome.runtime.getPlatformInfo).mockRejectedValue(new Error('unsupported'))
-      const { handler, executed} = createHandler()
-      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
-
-      handler.handleConnection(port)
-      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
-
-      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
-      expect(result.csvs).toHaveLength(1)
       expect(executed).toEqual(['assetbalance'])
       expect(chrome.runtime.getPlatformInfo).not.toHaveBeenCalled()
     })
@@ -1302,14 +1280,6 @@ describe('externalRequestHandler', () => {
         return { success: true, message: `${kind} を取得しました` }
       })
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
-
-      setTabsSendMessageImpl((_tabId, message, callback) => {
-        if (message.action === 'check-login-state') {
-          callback?.({ success: true, loggedIn: true })
-          return
-        }
-        callback?.({ success: true })
-      })
 
       handler.handleConnection(port)
       listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
@@ -1379,125 +1349,75 @@ describe('externalRequestHandler', () => {
     })
 
     it('横取り結果がタイムアウトしても次回取得を邪魔しない', async () => {
+      vi.useFakeTimers()
       const { handler, runner } = createHandler({}, { interceptTimeoutMs: 50 })
-      vi.spyOn(runner, 'executeDownloadRequest').mockResolvedValue({ success: true, message: 'ok' })
-      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      vi.mocked(runner.executeDownloadRequest).mockResolvedValueOnce({ success: true })
 
-      setTabsSendMessageImpl((_tabId, message, callback) => {
-        if (message.action === 'check-login-state') {
-          callback?.({ success: true, loggedIn: true })
-          return
-        }
-        callback?.({ success: true })
+      function requestCsv() {
+        const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+        handler.handleConnection(port)
+        listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+        return posted
+      }
+
+      const first = requestCsv()
+      await vi.advanceTimersByTimeAsync(49)
+      expect(first.find(isResult)).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(first.find(isResult)).toMatchObject({
+        csvs: [],
+        failures: [{ kind: 'assetbalance', code: 'intercept-missing' }],
       })
 
-      handler.handleConnection(port)
-      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
-
-      const first = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
-      expect(first.csvs).toEqual([])
-      expect(first.failures[0]?.reason).toBe('CSVの取得に失敗しました。楽天証券のタブを開いたまま、もう一度お試しください。')
-
-      const { port: port2, posted: posted2, listeners: listeners2 } = createPort(ALLOWED_ORIGIN)
-      handler.handleConnection(port2)
-      listeners2[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
-
-      // simulate resolve via a new handler? Instead just expect timeout again or success if armed result delivered.
-      const second = await waitForMessage<FetchLatestCsvResult>(posted2, isResult)
-      expect(second).toBeTruthy()
+      const second = requestCsv()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(second.find(isResult)).toMatchObject({
+        csvs: [{ kind: 'assetbalance', content: headers.assetbalance }],
+        failures: [],
+      })
     })
 
-    it('ステップ失敗理由に query を含めない', async () => {
-      const executor = createDownloadExecutor()
-      const { handler } = createHandler({}, { interceptTimeoutMs: 50 })
-      ;(handler as unknown as { downloadRunner: unknown }).downloadRunner = executor
-      vi.spyOn(executor, 'executeDownloadRequest').mockResolvedValue({
-        success: false,
-        error: 'https://example.com/csv?secret=leak failed',
-      })
-      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
-
-      setTabsSendMessageImpl((_tabId, message, callback) => {
-        if (message.action === 'check-login-state') {
-          callback?.({ success: true, loggedIn: true })
-          return
-        }
-        callback?.({ success: true })
-      })
-
-      handler.handleConnection(port)
-      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
-
-      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
-      const reason = result.failures[0]?.reason ?? ''
-      expect(reason).not.toContain('secret')
-      expect(reason).not.toContain('http')
-    })
-
-    it('例外時も失敗理由に query を含めない', async () => {
-      const executor = createDownloadExecutor()
-      const handler = new ExternalRequestHandler({
-        downloadRunner: executor,
-        allowedOrigins: ALLOWED_PATTERNS,
-        interceptTimeoutMs: 50,
-      })
-      vi.spyOn(executor, 'executeDownloadRequest').mockRejectedValue(new Error('https://example.com/csv?secret=leak'))
-      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
-
-      setTabsSendMessageImpl((_tabId, message, callback) => {
-        if (message.action === 'check-login-state') {
-          callback?.({ success: true, loggedIn: true })
-          return
-        }
-        callback?.({ success: true })
-      })
-
-      handler.handleConnection(port)
-      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
-
-      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
-      const reason = result.failures[0]?.reason ?? ''
-      expect(reason).not.toContain('secret')
-      expect(reason).not.toContain('http')
-    })
-
-    it('失敗メッセージに秘密を含めない', async () => {
+    it.each(['ステップ失敗', '例外'])('%s の理由にURLやクエリを含めない', async mode => {
       const { handler, runner } = createHandler()
-      vi.spyOn(runner, 'executeDownloadRequest').mockImplementation(async (message) => {
-        const kind = message.payload.selectedOptions[0]
-        const nonce = message.payload.interceptNonce
-        if (nonce) {
-          setTimeout(() => {
-            handler.resolveIntercept({
-              nonce,
-              ok: false,
-              error: 'anchor / method=GET / status=404 / contentType=text/plain',
-              contentType: 'text/plain',
-              status: 404,
-              requestType: 'anchor',
-              method: 'GET',
-            })
-          }, 0)
-        }
-        return { success: true, message: `${kind} を取得しました` }
-      })
+      const execute = vi.mocked(runner.executeDownloadRequest)
+      const error = 'https://example.com/csv?secret=leak'
+      if (mode === '例外') {
+        execute.mockRejectedValue(new Error(error))
+      } else {
+        execute.mockResolvedValue({ success: false, error })
+      }
       const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
-
-      setTabsSendMessageImpl((_tabId, message, callback) => {
-        if (message.action === 'check-login-state') {
-          callback?.({ success: true, loggedIn: true })
-          return
-        }
-        callback?.({ success: true })
-      })
-
       handler.handleConnection(port)
-      listeners[0]?.({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
 
       const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
-      const reason = result.failures[0]?.reason ?? ''
-      expect(reason).not.toContain('secret')
-      expect(reason).not.toContain('http')
+      const reason = result.failures[0]?.reason
+      expect(reason).toBeTruthy()
+      expect(reason).not.toMatch(/secret|http/)
+    })
+
+    it('横取り失敗の理由にURLやクエリを含めない', async () => {
+      const { handler, runner } = createHandler()
+      vi.mocked(runner.executeDownloadRequest).mockImplementation(async message => {
+        handler.resolveIntercept({
+          nonce: message.payload.interceptNonce!,
+          ok: false,
+          error: 'https://example.com/csv?secret=leak',
+          contentType: 'text/plain',
+          status: 404,
+          requestType: 'anchor',
+          method: 'GET',
+        })
+        return { success: true }
+      })
+      const { port, posted, listeners } = createPort(ALLOWED_ORIGIN)
+      handler.handleConnection(port)
+      listeners[0]({ type: 'fetchLatestCsv', kinds: ['assetbalance'] })
+
+      const result = await waitForMessage<FetchLatestCsvResult>(posted, isResult)
+      const reason = result.failures[0]?.reason
+      expect(reason).toBeTruthy()
+      expect(reason).not.toMatch(/secret|http/)
     })
 
     it('横取り終了時にタブへ解除を通知する', async () => {

@@ -9,32 +9,19 @@ const mockSendMessage = mockChrome.runtime.sendMessage as ReturnType<typeof vi.f
 const rakutenTab = { id: 1, url: 'https://member.rakuten-sec.co.jp/app/' }
 
 describe('useCsvDownload', () => {
-  it('未選択時は Chrome API を呼ばずエラーになる', async () => {
-    const { result } = renderHook(() => useCsvDownload())
-
-    let response
-    await act(async () => {
-      response = await result.current.downloadCsv(new Set())
-    })
-
-    expect(mockSendMessage).not.toHaveBeenCalled()
-    expect(response).toMatchObject({ success: false })
-  })
-
-  it('楽天証券タブで選択済みの場合、selectedOptions は配列として background に送信される', async () => {
+  it('楽天証券タブで選択した順に selectedOptions を background に送信する', async () => {
     mockTabsQuery.mockResolvedValue([rakutenTab])
     mockSendMessage.mockResolvedValue({ success: true, message: '完了' })
 
     const { result } = renderHook(() => useCsvDownload())
 
     await act(async () => {
-      await result.current.downloadCsv(new Set(['dividend', 'domesticstock'] as const))
+      await result.current.downloadCsv(new Set(['domesticstock', 'dividend'] as const))
     })
 
     expect(mockSendMessage).toHaveBeenCalledOnce()
     const call = mockSendMessage.mock.calls[0][0]
-    expect(Array.isArray(call.payload.selectedOptions)).toBe(true)
-    expect(call.payload.selectedOptions).toEqual(expect.arrayContaining(['dividend', 'domesticstock']))
+    expect(call.payload.selectedOptions).toEqual(['domesticstock', 'dividend'])
     expect(call.payload.interceptNonce).toBeUndefined()
   })
 

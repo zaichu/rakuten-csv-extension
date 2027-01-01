@@ -79,9 +79,6 @@ describe('useApplicationMessage', () => {
       result.current.clearMessage()
     })
     expect(result.current.message).toBeNull()
-    act(() => {
-      vi.advanceTimersByTime(5000)
-    })
-    expect(result.current.message).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
