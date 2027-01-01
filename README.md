@@ -8,19 +8,13 @@
 
 ## 🌟 主な機能
 
-### データダウンロード対応
-- **🏦 ポートフォリオ**: 保有銘柄・投資信託の保有残高情報（残高照会）
-- **💰 配当金・分配金**: 受取履歴データ
-- **📊 国内株式**: 取引履歴・実現損益
-- **📈 投資信託**: 取引履歴・実現損益
-
 ### 拡張機能の特徴
 - **🖱️ ワンクリック操作**: ポップアップから簡単ダウンロード
 - **🎯 カテゴリ別選択**: データ種別ごとの選択的ダウンロード
 - **🔄 自動処理**: 楽天証券サイトでのCSV保存操作を自動化
 - **⚡ まとめて実行**: 選択した複数データを連続でダウンロード
 - **🎨 コンパクトUI**: 幅350pxの小さなポップアップ
-- **📱 レスポンシブ**: スクロール不要の最適化されたレイアウト
+- **📱 レスポンシブ**: 高さが足りないときは一覧をスクロールして選択できます
 
 ## 📥 インストール
 
@@ -75,13 +69,15 @@
 
 ### 対応データ種別
 
-| カテゴリ | データ種別 | ファイル名例 |
-|---------|-----------|------------|
-| ポートフォリオ | 保有銘柄残高 | `rakuten_assetbalance_YYYYMMDD.csv` |
-| ポートフォリオ | 投資信託の保有残高 | `rakuten_fundbalance_YYYYMMDD.csv` |
-| 収益情報 | 配当金・分配金 | `rakuten_dividend_YYYYMMDD.csv` |
-| 実現損益 | 国内株式 | `rakuten_domesticstock_YYYYMMDD.csv` |
-| 実現損益 | 投資信託 | `rakuten_mutualfund_YYYYMMDD.csv` |
+| 画面の分類 | 項目 | CSVの内容 | 証券Webの種類 |
+|---|---|---|---|
+| ポートフォリオ | 国内株式 | 保有銘柄残高 | `assetbalance` |
+| ポートフォリオ | 投資信託 | 保有残高 | `fundbalance` |
+| 収益情報 | 配当金・分配金 | 受取履歴 | `dividend` |
+| 取引履歴 | 国内株式 | 実現損益 | `domesticstock` |
+| 取引履歴 | 投資信託 | 実現損益 | `mutualfund` |
+
+ポップアップから保存するときは、応答の `Content-Disposition`（`filename*`、`filename` の順）、リンクの `download` 属性、応答URL末尾のCSV名の順にファイル名を探します。名前がなければ `download.csv` を使います。取得した名前の拡張子が `.csv` でなければ保存しません。
 
 ### 証券Webからの取得
 
@@ -107,17 +103,17 @@ port.postMessage({ type: 'fetchLatestCsv', kinds: ['assetbalance', 'dividend'] }
 | 方向 | メッセージ |
 |------|------------|
 | 画面 → 拡張機能 | `{ type: 'fetchLatestCsv', kinds: ['assetbalance', ...] }` |
-| 拡張機能 → 画面 | `{ type: 'progress', state: 'login-wait' \| 'fetching' \| 'completed' \| 'failed', kind, reason }` |
-| 拡張機能 → 画面 | `{ type: 'result', csvs: [{ kind, content, fetchedAt }], failures: [{ kind, reason }] }` |
+| 拡張機能 → 画面 | `{ type: 'progress', state: 'login-wait' \| 'fetching' \| 'completed' \| 'failed', kind, reason }`（ログイン待ちでは `kind` を省略し、`reason` は失敗時のみ） |
+| 拡張機能 → 画面 | `{ type: 'result', csvs: [{ kind, content, fetchedAt }], failures: [{ kind, reason, code }], timings: [{ stage, durationMs }] }`（`code` は省略される場合があります） |
 | 拡張機能 → 画面 | `{ type: 'error', error }`（受け付けない依頼の場合） |
 | 拡張機能 → 画面 | `{ type: 'error', error: '取得を中止しました' }`（実行中の取得を中止した場合。新しい依頼によるやり直し・楽天証券タブの終了で、残っている接続先に返す。依頼元が切断済みの場合は届かない） |
 
 - 未ログインならログイン画面を開き、ログインの完了を待ちます（`state: 'login-wait'`）
 - 取得の途中でログインが切れたら、残りの種類を試さずに `code: 'login-required'` で返します
 - ポップアップからの取得が同じタブで動いているときは、始めずに `code: 'already-running'` で返します
-- 返るのはCSVの本文だけです。氏名・口座番号などの個人情報を含んだログやエラーは出しません
+- 取得結果にはCSV本文のほか、種類や取得時刻、失敗理由、処理時間が含まれます。氏名や口座番号などの個人情報を含むログやエラーは出しません。
 - 文字コードはUTF-8として解釈し、解釈できない場合のみShift_JISとして解釈します
-- CSV保存要求を一度だけ横取りして本文を取得するため、ファイル URL や保存済みファイルを読み取りません
+- 種類ごとにCSV保存要求を一度だけ横取りし、その応答から本文を取得します。端末に保存済みのファイルは読み取りません。
 
 ## 🔧 技術仕様
 
@@ -140,7 +136,6 @@ port.postMessage({ type: 'fetchLatestCsv', kinds: ['assetbalance', 'dividend'] }
 src/
 ├── popup/                    # ポップアップUI (幅350px)
 │   ├── RakutenCsvExtensionApp.tsx  # メインアプリケーション
-│   ├── shokenWeb.ts         # 証券Webを開く
 │   ├── index.tsx            # エントリーポイント
 │   └── index.html           # ポップアップHTML
 ├── components/              # 再利用可能なUIコンポーネント
@@ -157,7 +152,8 @@ src/
 │   ├── useApplicationMessage.ts # メッセージ管理
 │   └── useCsvDownload.ts    # CSV ダウンロード処理
 ├── content/                 # コンテンツスクリプト
-│   └── rakutenContentScript.ts # 楽天証券サイト操作
+│   ├── rakutenContentScript.ts # 楽天証券サイト操作
+│   └── rakutenInterceptCsv.ts  # CSV保存要求の横取り
 ├── background/              # バックグラウンドサービス
 │   ├── backgroundService.ts # イベント配線・メッセージルーティング・タブ状態
 │   ├── downloadStepExecutor.ts # ダウンロードステップ実行
@@ -307,7 +303,6 @@ npm run test:coverage
 
 **Q: 拡張機能のアイコンが表示されない**
 - A: `chrome://extensions/` で拡張機能が有効になっているか確認してください
-- A: 楽天証券のページでのみアイコンがアクティブになります
 
 **Q: 一部のデータが取得できない**
 - A: 楽天証券のサイト仕様変更の可能性があります
