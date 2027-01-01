@@ -65,10 +65,8 @@ async function saveCsv(result: InterceptResult, kind: CsvDownloadType, execution
 
 /**
  * 楽天証券 CSV拡張機能のコンテンツスクリプト
- * シングルトンパターンで実装し、メッセージリスナーを管理
  */
 class RakutenCsvExtension {
-  private static instance: RakutenCsvExtension | null = null;
   // 送り直しをしない分、1回の試行で従来の合計（約15秒）まで待つ
   private readonly elementTimeout = 15000;
   private readonly elementPollInterval = 50;
@@ -84,24 +82,7 @@ class RakutenCsvExtension {
   private readonly downloadControllers = new Map<string, AbortController>();
   private readonly scheduledClicks = new Map<string, number>();
 
-  private constructor() {
-    this.initialize();
-  }
-
-  /**
-   * シングルトンインスタンスを取得
-   */
-  static getInstance(): RakutenCsvExtension {
-    if (!RakutenCsvExtension.instance) {
-      RakutenCsvExtension.instance = new RakutenCsvExtension();
-    }
-    return RakutenCsvExtension.instance;
-  }
-
-  /**
-   * 拡張機能の初期化
-   */
-  private initialize(): void {
+  constructor() {
     console.log('楽天証券CSV拡張機能を初期化中...');
 
     try {
@@ -531,7 +512,7 @@ class RakutenCsvExtension {
     }
 
     const startedAt = Date.now();
-    const element = await this.findElement(selector, this.elementTimeout, requireInteractable, signal);
+    const element = await this.findElement(selector, requireInteractable, signal);
     this.throwIfAborted(signal);
 
     if (step !== 'download-csv') {
@@ -579,8 +560,7 @@ class RakutenCsvExtension {
    */
   private async findElement(
     selectorGroup: string,
-    timeout: number = this.elementTimeout,
-    requireInteractable: boolean = false,
+    requireInteractable: boolean,
     signal?: AbortSignal
   ): Promise<Element> {
     const existing = this.findMatchingElement(selectorGroup, requireInteractable);
@@ -589,7 +569,7 @@ class RakutenCsvExtension {
       return existing.element;
     }
 
-    const deadline = Date.now() + timeout;
+    const deadline = Date.now() + this.elementTimeout;
     while (Date.now() < deadline) {
       this.throwIfAborted(signal);
       await this.sleepUnlessAborted(this.elementPollInterval, signal);
@@ -600,7 +580,7 @@ class RakutenCsvExtension {
       }
     }
 
-    throw new Error(`要素が見つかりませんでした: ${selectorGroup} (${timeout}ms)`);
+    throw new Error(`要素が見つかりませんでした: ${selectorGroup} (${this.elementTimeout}ms)`);
   }
 
   private throwIfAborted(signal?: AbortSignal): void {
@@ -632,16 +612,8 @@ class RakutenCsvExtension {
   /**
    * 要素を安全にクリック
    */
-  private clickElementSafely(element: Element | null, actionName: string, selector?: string): DownloadResponse {
-    if (!element) {
-      return { 
-        success: false, 
-        error: `${actionName}の要素が見つかりません`,
-        code: 'element-timeout'
-      };
-    }
-
-    console.log(`${actionName}を実行中: ${selector ?? actionName}`);
+  private clickElementSafely(element: Element, actionName: string, selector: string): DownloadResponse {
+    console.log(`${actionName}を実行中: ${selector}`);
 
     if (DomUtils.safeClick(element)) {
       return { 
@@ -685,7 +657,7 @@ function initializeExtension(): void {
   console.log('楽天証券CSV拡張機能の初期化を開始します');
   
   if (RakutenUtils.isRakutenSecurities(window.location.href)) {
-    RakutenCsvExtension.getInstance();
+    new RakutenCsvExtension();
   } else {
     console.log('楽天証券のサイトではないため、拡張機能を初期化しません');
   }
@@ -693,17 +665,9 @@ function initializeExtension(): void {
 
 // DOM読み込み完了時に初期化
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initializeExtension);
+  document.addEventListener('DOMContentLoaded', initializeExtension, { once: true });
 } else {
   initializeExtension();
-}
-
-// CRXjsビルド用のエクスポート関数
-export function onExecute(): void {
-  if (RakutenUtils.isRakutenSecurities(window.location.href)) {
-    console.log('楽天証券CSV拡張機能をonExecuteで開始');
-    RakutenCsvExtension.getInstance();
-  }
 }
 
 // スクリプト読み込み完了のログ

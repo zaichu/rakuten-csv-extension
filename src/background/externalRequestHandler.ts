@@ -411,45 +411,36 @@ export class ExternalRequestHandler {
       timings.push({ stage, durationMs: now - stageStart });
       stageStart = now;
     };
-    const recordTotal = (): void => {
-      timings.push({ stage: 'total', durationMs: Date.now() - totalStart });
+    const finish = (failureCode?: 'tab-open-failed' | 'already-running' | 'login-required'): FetchLatestCsvResult => {
+      if (failureCode !== 'already-running') {
+        timings.push({ stage: 'total', durationMs: Date.now() - totalStart });
+        console.table(timings.map(({ stage, durationMs }) => ({ stage, durationMs })));
+      }
+      if (failureCode) {
+        const reason = toActionableErrorMessage(undefined, failureCode);
+        for (const kind of session.kinds) {
+          failures.push({ kind, reason, code: failureCode });
+        }
+      }
+      return { type: 'result', csvs, failures, timings };
     };
 
     const tabId = await this.raceWithCancel(session, this.ensureRakutenTab(session, onTabCreated));
     recordStage('tab-preparation');
     if (tabId === undefined) {
-      recordTotal();
-      console.table(timings.map(({ stage, durationMs }) => ({ stage, durationMs })));
-      return {
-        type: 'result',
-        csvs,
-        failures: [...session.kinds].map((kind) => ({ kind, reason: toActionableErrorMessage('楽天証券のタブを開けませんでした'), code: 'tab-open-failed' })),
-        timings,
-      };
+      return finish('tab-open-failed');
     }
 
     this.throwIfCancelled(session);
     if (this.isTabBusy(tabId)) {
-      return {
-        type: 'result',
-        csvs,
-        failures: session.kinds.map((kind) => ({ kind, reason: toActionableErrorMessage(undefined, 'already-running'), code: 'already-running' })),
-        timings,
-      };
+      return finish('already-running');
     }
     this.watchExistingTab(session, tabId);
 
     const loggedIn = await this.waitForLogin(tabId, notify, session);
     recordStage('login-wait');
     if (!loggedIn) {
-      recordTotal();
-      console.table(timings.map(({ stage, durationMs }) => ({ stage, durationMs })));
-      return {
-        type: 'result',
-        csvs,
-        failures: [...session.kinds].map((kind) => ({ kind, reason: toActionableErrorMessage('ログインが完了しませんでした'), code: 'login-required' })),
-        timings,
-      };
+      return finish('login-required');
     }
 
     for (let index = 0; index < session.kinds.length; index += 1) {
@@ -466,21 +457,18 @@ export class ExternalRequestHandler {
         csvs.push(outcome.csv);
         notify({ type: 'progress', state: 'completed', kind });
       } else {
-        failures.push({ kind, reason: outcome.reason, code: outcome.code });
-        notify({ type: 'progress', state: 'failed', kind, reason: outcome.reason });
-        if (outcome.code === 'login-required') {
-          for (const rest of session.kinds.slice(index + 1)) {
-            failures.push({ kind: rest, reason: outcome.reason, code: outcome.code });
-            notify({ type: 'progress', state: 'failed', kind: rest, reason: outcome.reason });
-          }
-          break;
+        const { reason, code } = outcome;
+        const loginRequired = code === 'login-required';
+        const failedKinds = loginRequired ? session.kinds.slice(index) : [kind];
+        for (const failedKind of failedKinds) {
+          failures.push({ kind: failedKind, reason, code });
+          notify({ type: 'progress', state: 'failed', kind: failedKind, reason });
         }
+        if (loginRequired) break;
       }
     }
 
-    recordTotal();
-    console.table(timings.map(({ stage, durationMs }) => ({ stage, durationMs })));
-    return { type: 'result', csvs, failures, timings };
+    return finish();
   }
 
   /**
@@ -501,19 +489,6 @@ export class ExternalRequestHandler {
       stepTimings.push({ stage: `fetch-${kind}:${stage}`, durationMs });
     };
 
-    return this.fetchKindIntercept(tabId, kind, stepTimings, reportStep, session);
-  }
-
-  private async fetchKindIntercept(
-    tabId: number,
-    kind: CsvDownloadType,
-    stepTimings: FetchLatestCsvTiming[],
-    reportStep: StepTimingReporter,
-    session: ActiveFetch
-  ): Promise<
-    | { success: true; csv: FetchedCsv; stepTimings: FetchLatestCsvTiming[] }
-    | { success: false; reason: string; code?: string; stepTimings: FetchLatestCsvTiming[] }
-  > {
     const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const resultPromise = this.waitForInterceptResult(nonce);
 

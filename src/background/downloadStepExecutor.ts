@@ -13,36 +13,9 @@ import { CSV_DOWNLOAD_CONFIGS } from '../config/csvDownloadConfigs';
 import { RakutenUtils, withTimeout, sleep, waitForTabComplete, sendTabMessageWithTimeout, toActionableErrorMessage, toActionableErrorCode } from '../utils';
 import { raceWithAbort } from './raceWithAbort';
 
-/** コンテンツスクリプト不在エラーの判定用 */
-const CONTENT_SCRIPT_MISSING_ERRORS = [
-  'Receiving end does not exist',
-  'Could not establish connection. Receiving end does not exist'
-] as const;
-
-/** コンテンツスクリプト不在エラーかどうか判定 */
 function isContentScriptMissingError(message: string): boolean {
-  return CONTENT_SCRIPT_MISSING_ERRORS.some(e => message.includes(e));
+  return message.includes('Receiving end does not exist');
 }
-
-/**
- * ステップ実行グループ
- *
- * navigate-to-page/select-tab/display-data はページ遷移・ページ更新
- * （content scriptの再読み込み）を伴い得るため単独実行にし、
- * それ以外の同一ページ内のステップは1メッセージにまとめてcontent scriptに渡す。
- *
- * display-dataは「表示する」ボタン押下がフォーム送信/ページ更新を伴う
- * ページがあり、download-csvと同一メッセージに含めるとcontent scriptが
- * sendResponseする前にページが遷移し、message channelが閉じて
- * 「message channel closed before a response was received」で失敗する
- * ことが実機で確認されたため、単独実行対象に含める。
- */
-export type StepGroup =
-  | { readonly kind: 'page-transition'; readonly step: CsvDownloadStep }
-  | { readonly kind: 'batch'; readonly steps: readonly CsvDownloadStep[] };
-
-/** コンテンツスクリプトとの通信が切れて応答を受け取れなかった失敗 */
-type StepExecutionResponse = DownloadResponse & { readonly communicationFailed?: boolean };
 
 type ExecutionOptions = Pick<CsvDownloadStepsInstruction['payload'], 'executionId' | 'interceptNonce' | 'saveCsvKind'>;
 
@@ -67,7 +40,6 @@ interface StepExecutionTiming {
   readonly contentTimings?: readonly DownloadStepTiming[];
 }
 
-/** ステップ群の実行結果と計測値 */
 interface StepExecutionOutcome {
   readonly response: DownloadResponse;
   readonly timing?: StepExecutionTiming;
@@ -241,36 +213,6 @@ export class DownloadStepExecutor {
   }
 
   /**
-   * ステップ列を実行単位でグルーピング
-   *
-   * navigate-to-page/select-tab/display-data はページ遷移やページ更新で
-   * content scriptが入れ替わり得るため単独実行にし、それ以外の連続ステップは
-   * 同一ページ内のDOM操作としてまとめて1メッセージで実行する。
-   */
-  groupSteps(steps: readonly CsvDownloadStep[]): readonly StepGroup[] {
-    const groups: Array<
-      | { kind: 'page-transition'; step: CsvDownloadStep }
-      | { kind: 'batch'; steps: CsvDownloadStep[] }
-    > = [];
-
-    for (const step of steps) {
-      if (isPageTransitionStep(step)) {
-        groups.push({ kind: 'page-transition', step });
-        continue;
-      }
-
-      const lastGroup = groups[groups.length - 1];
-      if (lastGroup && lastGroup.kind === 'batch') {
-        lastGroup.steps.push(step);
-      } else {
-        groups.push({ kind: 'batch', steps: [step] });
-      }
-    }
-
-    return groups;
-  }
-
-  /**
    * ダウンロードシーケンスの実行
    */
   private async executeDownloadSequence(
@@ -281,17 +223,14 @@ export class DownloadStepExecutor {
     signal?: AbortSignal
   ): Promise<DownloadResponse> {
     const { steps, selectors, description } = config;
-    const groups = this.groupSteps(steps);
     let previousDocumentId: string | undefined;
 
-    for (const group of groups) {
+    // 「表示する」を他の操作と一緒に送ると、ページ更新で応答前に通信が切れて失敗することを実機で確認した。
+    for (const step of steps) {
       this.throwIfAborted(signal);
-      const steps: readonly CsvDownloadStep[] =
-        group.kind === 'page-transition' ? [group.step] : group.steps;
-
-      const outcome = await this.executeStepsOnce(
+      const outcome = await this.executeStep(
         tabId,
-        steps,
+        step,
         selectors,
         options,
         previousDocumentId,
@@ -301,7 +240,7 @@ export class DownloadStepExecutor {
       this.throwIfAborted(signal);
 
       if (!result.success) {
-        const failedStep = result.step ?? steps[steps.length - 1];
+        const failedStep = result.step ?? step;
         const actionName = CSV_DOWNLOAD_STEP_DEFINITIONS[failedStep]?.actionName ?? failedStep;
         const code = result.code ?? toActionableErrorCode(result.error);
         const hint = toActionableErrorMessage(result.error, code);
@@ -312,12 +251,10 @@ export class DownloadStepExecutor {
         };
       }
 
-      previousDocumentId = group.kind === 'page-transition'
-        ? outcome.queriedDocumentId
-        : undefined;
+      previousDocumentId = isPageTransitionStep(step) ? outcome.queriedDocumentId : undefined;
 
-      this.reportStepTiming(reportStep, steps, outcome);
-      if (group.kind === 'page-transition' && group.step === 'display-data') {
+      this.reportStepTiming(reportStep, step, outcome);
+      if (step === 'display-data') {
         await raceWithAbort(sleep(this.displayUpdateSettleTime), signal);
       }
     }
@@ -325,9 +262,9 @@ export class DownloadStepExecutor {
     return { success: true };
   }
 
-  private async executeStepsOnce(
+  private async executeStep(
     tabId: number,
-    steps: readonly CsvDownloadStep[],
+    step: CsvDownloadStep,
     selectors: CsvDownloadConfig['selectors'],
     options: ExecutionOptions,
     previousDocumentId?: string,
@@ -335,10 +272,10 @@ export class DownloadStepExecutor {
   ): Promise<StepExecutionOutcome> {
     const startedAt = Date.now();
     const deadline = startedAt + this.stepTimeout;
-    let undeliveredResult: StepExecutionResponse | undefined;
+    let undeliveredResult: DownloadResponse | undefined;
     while (true) {
       const waited = await raceWithAbort(
-        this.waitForStepElement(tabId, steps[0], selectors, deadline, previousDocumentId, signal), signal
+        this.waitForStepElement(tabId, step, selectors, deadline, previousDocumentId, signal), signal
       );
       this.throwIfAborted(signal);
       if (waited.loginRequired) {
@@ -346,7 +283,7 @@ export class DownloadStepExecutor {
           response: {
             success: false,
             error: 'ログインが完了しませんでした',
-            step: steps[0],
+            step,
             code: 'login-required'
           }
         };
@@ -355,16 +292,16 @@ export class DownloadStepExecutor {
         return {
           response: undeliveredResult ?? {
             success: false,
-            error: `ステップ ${steps[0]} の要素待ちがタイムアウトしました（${this.stepTimeout}ms）`,
-            step: steps[0],
+            error: `ステップ ${step} の要素待ちがタイムアウトしました（${this.stepTimeout}ms）`,
+            step,
             code: 'element-timeout'
           }
         };
       }
       try {
         const sendStartedAt = Date.now();
-        const result = await raceWithAbort(this.executeSteps(
-          tabId, steps, selectors, deadline - sendStartedAt, options
+        const result = await raceWithAbort(this.sendStep(
+          tabId, step, selectors, deadline - sendStartedAt, options
         ), signal);
         const actionCompletedAt = Date.now();
         if (result.success) {
@@ -381,7 +318,7 @@ export class DownloadStepExecutor {
           };
         }
 
-        if (this.shouldRetryAfterUndeliveredExecution(result)) {
+        if (result.code === 'content-script-missing') {
           undeliveredResult = result;
           continue;
         }
@@ -404,10 +341,6 @@ export class DownloadStepExecutor {
     }
   }
 
-  private shouldRetryAfterUndeliveredExecution(result: StepExecutionResponse): boolean {
-    return result.code === 'content-script-missing';
-  }
-
   private cancelExecution(tabId: number, executionId: string): void {
     chrome.tabs.sendMessage(tabId, {
       action: 'cancel-csv-download',
@@ -417,11 +350,10 @@ export class DownloadStepExecutor {
     });
   }
 
-  private toStepExecutionCommunicationFailure(lastErrorMessage: string): StepExecutionResponse {
+  private toStepExecutionCommunicationFailure(lastErrorMessage: string): DownloadResponse {
     return {
       success: false,
       error: `コンテンツスクリプトとの通信に失敗: ${lastErrorMessage}`,
-      communicationFailed: true,
       code: isContentScriptMissingError(lastErrorMessage) ? 'content-script-missing' : 'connection-failed'
     };
   }
@@ -541,22 +473,15 @@ export class DownloadStepExecutor {
     }
   }
 
-  /**
-   * ステップごとの所要時間を報告する
-   *
-   * ステップごとの所要時間を報告する。
-   */
   private reportStepTiming(
     reportStep: StepTimingReporter | undefined,
-    steps: readonly CsvDownloadStep[],
+    step: CsvDownloadStep,
     outcome: StepExecutionOutcome
   ): void {
     const timing = outcome.timing;
     if (!reportStep || !timing) {
       return;
     }
-
-    const step = steps[steps.length - 1];
 
     if (step === 'download-csv') {
       // 送信から content script が受け取るまで
@@ -583,18 +508,18 @@ export class DownloadStepExecutor {
 
   }
 
-  private executeSteps(
+  private sendStep(
     tabId: number,
-    steps: readonly CsvDownloadStep[],
+    step: CsvDownloadStep,
     selectors: CsvDownloadConfig['selectors'],
     timeoutMs: number,
     options: ExecutionOptions
-  ): Promise<StepExecutionResponse> {
+  ): Promise<DownloadResponse> {
     const instruction: CsvDownloadStepsInstruction = {
       action: 'execute-csv-download-steps',
-      payload: { downloadSteps: steps, selectors, ...options }
+      payload: { downloadSteps: [step], selectors, ...options }
     };
-    const sendMessagePromise = new Promise<StepExecutionResponse>((resolve) => {
+    const sendMessagePromise = new Promise<DownloadResponse>((resolve) => {
       chrome.tabs.sendMessage(tabId, instruction, (response) => {
         if (chrome.runtime.lastError) {
           resolve(this.toStepExecutionCommunicationFailure(chrome.runtime.lastError.message ?? ''));
@@ -603,7 +528,6 @@ export class DownloadStepExecutor {
         resolve(response || {
           success: false,
           error: 'レスポンスがありません',
-          communicationFailed: true,
           code: 'connection-failed'
         });
       });
@@ -611,7 +535,7 @@ export class DownloadStepExecutor {
     return withTimeout(
       sendMessagePromise,
       timeoutMs,
-      `ステップ群 ${steps.join(', ')} がタイムアウトしました（${this.stepTimeout}ms）`
+      `ステップ群 ${step} がタイムアウトしました（${this.stepTimeout}ms）`
     );
   }
 
@@ -640,16 +564,7 @@ export class DownloadStepExecutor {
       { action: 'check-connection' },
       this.connectionQueryTimeout,
       'コンテンツスクリプトの応答がありません',
-      (_response, lastError) => {
-        if (lastError) {
-          const errorMessage = lastError.message ?? '';
-          if (isContentScriptMissingError(errorMessage)) {
-            return false;
-          }
-          return true;
-        }
-        return true;
-      },
+      (_response, lastError) => !isContentScriptMissingError(lastError?.message ?? ''),
       false
     );
   }

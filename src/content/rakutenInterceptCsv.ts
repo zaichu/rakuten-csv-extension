@@ -32,14 +32,8 @@ let currentNonce: string | undefined;
 let originals: {
   formSubmit: (this: HTMLFormElement) => void;
   formRequestSubmit: (this: HTMLFormElement, submitter?: HTMLElement | null) => void;
-  locationAssign: (url: string) => void;
-  locationReplace: (url: string) => void;
-  locationHref: PropertyDescriptor | undefined;
-  locationAssignDesc: PropertyDescriptor | undefined;
-  locationReplaceDesc: PropertyDescriptor | undefined;
-  locationAssignOwn: boolean;
-  locationReplaceOwn: boolean;
-  locationHrefOwn: boolean;
+  locationMethods: Pick<Location, 'assign' | 'replace'>;
+  locationDescriptors: Record<'assign' | 'replace' | 'href', PropertyDescriptor | undefined>;
   windowOpen: typeof window.open;
   windowOpenDesc: PropertyDescriptor | undefined;
   windowOpenOwn: boolean;
@@ -83,24 +77,19 @@ function resolveUrl(value: string | null | undefined): string {
 }
 
 function buildRequest(form: HTMLFormElement, submitter?: HTMLElement | null): { url: string; method: string; body: BodyInit | undefined } {
-  const method = ((submitter as HTMLButtonElement | null)?.getAttribute('formmethod') || form.getAttribute('method') || 'GET').toUpperCase();
-  const enctype = (submitter as HTMLButtonElement | null)?.getAttribute('formenctype') || form.getAttribute('enctype') || 'application/x-www-form-urlencoded';
-  const base = resolveUrl((submitter as HTMLButtonElement | null)?.getAttribute('formaction') || form.getAttribute('action'));
-  if (method === 'GET' || method === 'HEAD') {
-    const formData = new FormData(form);
-    const submitterButton = submitter as HTMLButtonElement | null;
-    if (submitterButton?.name) {
-      formData.append(submitterButton.name, submitterButton.value);
-    }
-    const params = new URLSearchParams(formData as unknown as ConstructorParameters<typeof URLSearchParams>[0]);
-    const url = new URL(base);
-    url.search = params.toString();
-    return { url: url.href, method, body: undefined };
-  }
+  const method = (submitter?.getAttribute('formmethod') || form.getAttribute('method') || 'GET').toUpperCase();
+  const enctype = submitter?.getAttribute('formenctype') || form.getAttribute('enctype') || 'application/x-www-form-urlencoded';
+  const base = resolveUrl(submitter?.getAttribute('formaction') || form.getAttribute('action'));
   const formData = new FormData(form);
   const submitterButton = submitter as HTMLButtonElement | null;
   if (submitterButton?.name) {
     formData.append(submitterButton.name, submitterButton.value);
+  }
+  if (method === 'GET' || method === 'HEAD') {
+    const params = new URLSearchParams(formData as unknown as ConstructorParameters<typeof URLSearchParams>[0]);
+    const url = new URL(base);
+    url.search = params.toString();
+    return { url: url.href, method, body: undefined };
   }
   const lower = enctype.toLowerCase();
   if (lower.includes('urlencoded')) {
@@ -302,49 +291,29 @@ function restoreClickListener(): void {
 }
 
 function patchLocation(): void {
-  try {
-    Object.defineProperty(window.location, 'assign', {
-      value: (url: string) => {
-        if (!armed) {
-          return originals!.locationAssign(url);
-        }
-        void runFetch('location', resolveUrl(url), 'GET', undefined, currentNonce);
-        return;
-      },
-      writable: true,
-      configurable: true,
-    });
-  } catch {
-      void 0;
-  }
-  try {
-    Object.defineProperty(window.location, 'replace', {
-      value: (url: string) => {
-        if (!armed) {
-          return originals!.locationReplace(url);
-        }
-        void runFetch('location', resolveUrl(url), 'GET', undefined, currentNonce);
-        return;
-      },
-      writable: true,
-      configurable: true,
-    });
-  } catch {
-      void 0;
+  for (const key of ['assign', 'replace'] as const) {
+    try {
+      Object.defineProperty(window.location, key, {
+        value: (url: string) => {
+          if (!armed) return originals!.locationMethods[key](url);
+          void runFetch('location', resolveUrl(url), 'GET', undefined, currentNonce);
+        },
+        writable: true,
+        configurable: true,
+      });
+    } catch { /* ignore */ }
   }
   try {
     Object.defineProperty(window.location, 'href', {
       set(url: string) {
         if (!armed) {
-          if (originals!.locationHref?.set) {
-            originals!.locationHref.set.call(window.location, url);
-          }
+          originals?.locationDescriptors.href?.set?.call(window.location, url);
           return;
         }
         void runFetch('location', resolveUrl(url), 'GET', undefined, currentNonce);
       },
       get() {
-        return originals?.locationHref?.get?.call(window.location) ?? window.location.href;
+        return originals?.locationDescriptors.href?.get?.call(window.location) ?? window.location.href;
       },
       configurable: true,
     });
@@ -357,29 +326,12 @@ function restoreLocation(): void {
   if (!originals) {
     return;
   }
-  try {
-    if (originals.locationAssignOwn && originals.locationAssignDesc) {
-      Object.defineProperty(window.location, 'assign', originals.locationAssignDesc);
-    } else {
-      try { delete (window.location as { assign?: unknown }).assign; } catch { /* ignore */ }
-    }
-  } catch { /* ignore */ }
-
-  try {
-    if (originals.locationReplaceOwn && originals.locationReplaceDesc) {
-      Object.defineProperty(window.location, 'replace', originals.locationReplaceDesc);
-    } else {
-      try { delete (window.location as { replace?: unknown }).replace; } catch { /* ignore */ }
-    }
-  } catch { /* ignore */ }
-
-  try {
-    if (originals.locationHrefOwn && originals.locationHref) {
-      Object.defineProperty(window.location, 'href', originals.locationHref);
-    } else if (!originals.locationHrefOwn) {
-      try { delete (window.location as { href?: unknown }).href; } catch { /* ignore */ }
-    }
-  } catch { /* ignore */ }
+  for (const [key, descriptor] of Object.entries(originals.locationDescriptors)) {
+    try {
+      if (descriptor) Object.defineProperty(window.location, key, descriptor);
+      else Reflect.deleteProperty(window.location, key);
+    } catch { /* ignore */ }
+  }
 }
 
 function patchWindowOpen(): void {
@@ -484,14 +436,15 @@ export function arm(nonce?: string): void {
   originals = {
     formSubmit: HTMLFormElement.prototype.submit,
     formRequestSubmit: HTMLFormElement.prototype.requestSubmit,
-    locationAssign: window.location.assign.bind(window.location),
-    locationReplace: window.location.replace.bind(window.location),
-    locationHref: Object.getOwnPropertyDescriptor(window.location, 'href'),
-    locationAssignDesc: Object.getOwnPropertyDescriptor(window.location, 'assign'),
-    locationReplaceDesc: Object.getOwnPropertyDescriptor(window.location, 'replace'),
-    locationAssignOwn: Object.prototype.hasOwnProperty.call(window.location, 'assign'),
-    locationReplaceOwn: Object.prototype.hasOwnProperty.call(window.location, 'replace'),
-    locationHrefOwn: Object.prototype.hasOwnProperty.call(window.location, 'href'),
+    locationMethods: {
+      assign: window.location.assign.bind(window.location),
+      replace: window.location.replace.bind(window.location),
+    },
+    locationDescriptors: {
+      assign: Object.getOwnPropertyDescriptor(window.location, 'assign'),
+      replace: Object.getOwnPropertyDescriptor(window.location, 'replace'),
+      href: Object.getOwnPropertyDescriptor(window.location, 'href'),
+    },
     windowOpen: window.open.bind(window),
     windowOpenDesc: Object.getOwnPropertyDescriptor(window, 'open'),
     windowOpenOwn: Object.prototype.hasOwnProperty.call(window, 'open'),

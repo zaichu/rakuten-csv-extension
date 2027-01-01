@@ -21,12 +21,6 @@ export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, timeoutMe
   });
 }
 
-/**
- * 待ち受けの定型処理（settled旗 + 上限タイマー）をまとめる
- *
- * リスナー登録→先に届いた通知を拾う順序は呼び出し側で保つこと。
- * 上限時間の定数（300/3000/5000ms等）は呼び出し側のまま変えない。
- */
 export function sendTabMessageWithTimeout<T>(
   tabId: number,
   message: unknown,
@@ -46,62 +40,21 @@ export function sendTabMessageWithTimeout<T>(
   ).catch(() => fallback);
 }
 
-export function createOneShotWait(
-  timeoutMs: number,
-  onTimeout: () => void
-): {
-  readonly finish: (done: () => void) => void;
-  readonly cancel: () => void;
-} {
-  let settled = false;
-  const timer = setTimeout(() => {
-    if (settled) {
-      return;
-    }
-    settled = true;
-    onTimeout();
-  }, timeoutMs);
-
-  return {
-    finish: (done: () => void) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      done();
-    },
-    cancel: () => {
-      clearTimeout(timer);
-    }
-  };
-}
-
 export function waitForTabComplete(tabId: number, timeoutMs: number, timeoutError?: Error): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    let cleanup: () => void = () => {};
-    const wait = createOneShotWait(timeoutMs, () => {
-      cleanup();
-      if (timeoutError) {
-        reject(timeoutError);
-      } else {
-        resolve();
-      }
-    });
-    const finish = (): void => {
-      wait.finish(() => {
-        cleanup();
-        resolve();
-      });
+    let settled = false;
+    const finish = (error?: Error): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      if (error) reject(error);
+      else resolve();
     };
     const listener = (updatedTabId: number, changeInfo: chrome.tabs.OnUpdatedInfo): void => {
-      if (updatedTabId === tabId && changeInfo.status === 'complete') {
-        finish();
-      }
+      if (updatedTabId === tabId && changeInfo.status === 'complete') finish();
     };
-    cleanup = () => {
-      chrome.tabs.onUpdated.removeListener(listener);
-    };
+    const timer = setTimeout(() => finish(timeoutError), timeoutMs);
     chrome.tabs.onUpdated.addListener(listener);
   });
 }
