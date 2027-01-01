@@ -86,31 +86,14 @@ export const useCsvDownload = () => {
    * ダウンロードエラーの処理
    */
   const handleDownloadError = (error: unknown): DownloadResponse => {
-    let errorMessage = toActionableErrorMessage();
-
-    if (error instanceof Error) {
-      if (/message (port|channel) closed/i.test(error.message)) {
-        return downloadResult(undefined);
-      }
-      if (error.message.includes('Could not establish connection')) {
-        errorMessage = toActionableErrorMessage(error.message);
-      } else if (error.message.includes('Extension context invalidated')) {
-        errorMessage = toActionableErrorMessage(error.message);
-      } else if (error.message.includes('楽天証券')) {
-        errorMessage = toActionableErrorMessage(error.message);
-      } else {
-        errorMessage = error.message.includes('予期しないエラー')
-          ? toActionableErrorMessage(error.message)
-          : toActionableErrorMessage('予期しないエラー: ' + error.message);
-      }
-    } else if (typeof error === 'string') {
-      errorMessage = toActionableErrorMessage(error);
+    if (!(error instanceof Error)) {
+      return { success: false, error: toActionableErrorMessage(typeof error === 'string' ? error : undefined) };
     }
+    const { message } = error;
+    if (/message (port|channel) closed/i.test(message)) return downloadResult(undefined);
 
-    return {
-      success: false,
-      error: errorMessage
-    };
+    const known = /Could not establish connection|Extension context invalidated|楽天証券|予期しないエラー/.test(message);
+    return { success: false, error: toActionableErrorMessage(known ? message : '予期しないエラー: ' + message) };
   };
 
   /**

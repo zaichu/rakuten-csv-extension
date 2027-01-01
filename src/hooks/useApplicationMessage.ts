@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import type { ApplicationMessage, MessageType } from '../types';
+import type { ApplicationMessage } from '../types';
 
 /**
  * メッセージ管理の設定
@@ -13,9 +13,7 @@ interface MessageConfig {
  * メッセージの表示、自動削除を提供
  */
 export const useApplicationMessage = (config: MessageConfig = {}) => {
-  const {
-    autoCloseDuration = 5000
-  } = config;
+  const { autoCloseDuration = 5000 } = config;
 
   const [message, setMessage] = useState<ApplicationMessage | null>(null);
   const timeoutRef = useRef<number | null>(null);
@@ -30,79 +28,23 @@ export const useApplicationMessage = (config: MessageConfig = {}) => {
     }
   }, []);
 
-  /**
-   * メッセージを表示
-   */
-  const showMessage = useCallback((
-    type: MessageType,
-    content: string,
-    options: {
-      autoClose?: boolean;
-      duration?: number;
-    } = {}
-  ) => {
-    const {
-      autoClose = type === 'success' || type === 'info',
-      duration = autoCloseDuration
-    } = options;
-
-    const newMessage: ApplicationMessage = {
-      type,
-      content,
-      timestamp: new Date()
-    };
-
-    // 既存のメッセージを置き換え
-    clearTimer();
-    setMessage(newMessage);
-
-    if (autoClose) {
-      timeoutRef.current = window.setTimeout(() => {
-        setMessage(null);
-      }, duration);
-    }
-  }, [autoCloseDuration, clearTimer]);
-
-  /**
-   * メッセージをクリア
-   */
   const clearMessage = useCallback(() => {
     clearTimer();
     setMessage(null);
   }, [clearTimer]);
 
-  /**
-   * 成功メッセージを表示
-   */
-  const showSuccess = useCallback((content: string, options?: Parameters<typeof showMessage>[2]) => {
-    showMessage('success', content, options);
-  }, [showMessage]);
+  const showSuccess = useCallback((content: string) => {
+    clearTimer();
+    setMessage({ type: 'success', content, timestamp: new Date() });
+    timeoutRef.current = window.setTimeout(() => setMessage(null), autoCloseDuration);
+  }, [autoCloseDuration, clearTimer]);
 
-  /**
-   * エラーメッセージを表示
-   */
-  const showError = useCallback((content: string, options?: Parameters<typeof showMessage>[2]) => {
-    showMessage('error', content, { autoClose: false, ...options });
-  }, [showMessage]);
-
-  /**
-   * クリーンアップ
-   */
-  useEffect(() => {
-    return () => {
-      clearTimer();
-    };
+  const showError = useCallback((content: string) => {
+    clearTimer();
+    setMessage({ type: 'error', content, timestamp: new Date() });
   }, [clearTimer]);
 
-  return {
-    // 現在のメッセージ
-    message,
+  useEffect(() => clearTimer, [clearTimer]);
 
-    // メッセージ操作
-    clearMessage,
-
-    // 便利メソッド
-    showSuccess,
-    showError
-  };
+  return { message, clearMessage, showSuccess, showError };
 };

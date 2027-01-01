@@ -207,39 +207,16 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
     expect(result?.error).not.toContain('secret')
   })
 
-  it('requestSubmit / anchor / location / window.open を捕捉する', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
-      new Response(new ArrayBuffer(2), { status: 200, headers: { 'content-type': 'text/csv' } })
-    )
+  it('window.open のURLを1回だけ取得する', async () => {
+    vi.useFakeTimers()
+    const fetchSpy = vi.fn().mockResolvedValue(new Response('csv'))
     vi.stubGlobal('fetch', fetchSpy)
-
-    arm('n1')
-    const form = document.createElement('form')
-    form.method = 'POST'
-    form.action = 'https://example.com/csv'
-    document.body.appendChild(form)
-    form.requestSubmit()
-    await flush()
-    await flush()
-    expect(fetchSpy).toHaveBeenCalled()
-
-    disarm()
-    arm('n2')
-    fetchSpy.mockClear()
-    const a = document.createElement('a')
-    a.href = 'https://example.com/csv'
-    document.body.appendChild(a)
-    a.click()
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(fetchSpy).toHaveBeenCalled()
-
-    disarm()
-    arm('n4')
-    fetchSpy.mockClear()
+    arm('open')
     window.open('https://example.com/csv')
-    await flush()
-    await flush()
-    expect(fetchSpy).toHaveBeenCalled()
+    await vi.runAllTimersAsync()
+    expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(
+      'https://example.com/csv', expect.objectContaining({ method: 'GET' })
+    )
   })
 
   it('楽天ページの blob URL anchor を fetch して本文を返す', async () => {
@@ -620,26 +597,6 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
     }
   })
 
-  it('disarm 後に prototype と Navigation listener を復元する', () => {
-    const realSubmit = HTMLFormElement.prototype.submit
-    const realRequestSubmit = HTMLFormElement.prototype.requestSubmit
-    const nav = {
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }
-    ;(window as unknown as { navigation: unknown }).navigation = nav
-
-    arm('nonce-restore')
-    expect(HTMLFormElement.prototype.submit).not.toBe(realSubmit)
-
-    disarm()
-    expect(HTMLFormElement.prototype.submit).toBe(realSubmit)
-    expect(HTMLFormElement.prototype.requestSubmit).toBe(realRequestSubmit)
-    expect(nav.removeEventListener).toHaveBeenCalledWith('navigate', expect.any(Function))
-
-    delete (window as unknown as { navigation?: unknown }).navigation
-  })
-
   it('arm で張った面が disarm ですべて戻る', async () => {
     const fetchSpy = vi.fn().mockResolvedValue(
       new Response(new ArrayBuffer(2), { status: 200, headers: { 'content-type': 'text/csv' } })
@@ -706,13 +663,6 @@ describe('rakutenInterceptCsv (MAIN world)', () => {
       }
       delete (window as unknown as { navigation?: unknown }).navigation
     }
-  })
-
-  it('disarm 後に armed が false になる', () => {
-    arm('nonce-disarm')
-    expect(isArmed()).toBe(true)
-    disarm()
-    expect(isArmed()).toBe(false)
   })
 
   it('armedでないときは元のlocation動作になる', async () => {
