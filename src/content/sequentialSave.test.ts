@@ -2,7 +2,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { createTestExecutor, resetTestDoubles, sentSteps, silenceConsole, stubTabsSendMessage } from '../tests/fixtures'
 import { RakutenUtils } from '../utils'
 import { CSV_INTERCEPT_RESULT_TYPE, type CsvDownloadType } from '../types'
-import { onExecute } from './rakutenContentScript'
 import { disarm } from './rakutenInterceptCsv'
 
 const stockHeader = '銘柄コード,数量\r\n'
@@ -15,9 +14,9 @@ describe('ポップアップからのCSV保存', () => {
   const fetchCsv = vi.fn<typeof fetch>()
   const sendMessage = chrome.runtime.sendMessage as ReturnType<typeof vi.fn>
 
-  beforeAll(() => {
+  beforeAll(async () => {
     vi.spyOn(RakutenUtils, 'isRakutenSecurities').mockReturnValue(true)
-    onExecute()
+    await import('./rakutenContentScript')
     listener = vi.mocked(chrome.runtime.onMessage.addListener).mock.calls[0][0]
   })
 

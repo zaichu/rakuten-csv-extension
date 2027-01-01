@@ -15,8 +15,7 @@ async function setupFreshListener(): Promise<{
   vi.resetModules()
   const utils = await import('../utils')
   vi.spyOn(utils.RakutenUtils, 'isRakutenSecurities').mockReturnValue(true)
-  const mod = await import('./rakutenContentScript')
-  mod.onExecute()
+  await import('./rakutenContentScript')
   const addListener = vi.mocked(chrome.runtime.onMessage.addListener)
   expect(addListener).toHaveBeenCalled()
   const listener = addListener.mock.calls[addListener.mock.calls.length - 1][0] as unknown as Listener

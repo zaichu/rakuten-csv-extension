@@ -206,31 +206,28 @@ describe('backgroundService characterization', () => {
       })
     })
 
-    it('各ステップ成功時は保存開始を返しグルーピング通りに content script を呼ぶ', async () => {
+    const balance = ['navigate-to-page', 'download-csv']
+    const history = ['navigate-to-page', 'select-period', 'display-data', 'download-csv']
+    it.each([
+      ['assetbalance', balance],
+      ['fundbalance', balance],
+      ['dividend', history],
+      ['domesticstock', history],
+      ['mutualfund', ['navigate-to-page', 'select-tab', 'select-period', 'display-data', 'download-csv']],
+    ] as const)('%s は確認後に各操作を順に送り保存開始を返す', async (kind, steps) => {
+      vi.useFakeTimers()
       await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(112))
-      const response = (await downloadRequest(112, ['dividend'])) as DownloadResponse
-      expect(response).toMatchObject({ success: true, message: expect.stringMatching(/保存.*開始/) })
-
-      const calls = vi.mocked(chrome.tabs.sendMessage).mock.calls.filter(call => (call[1] as ChromeMessage).action !== 'check-csv-download-step')
-      // 接続確認(1) + 4ステップグループ = 5回
-      expect(calls).toHaveLength(5)
-      // 0: 接続確認
-      expect(calls[1][1]).toMatchObject({
-        action: 'execute-csv-download-steps',
-        payload: { downloadSteps: ['navigate-to-page'] },
-      })
-      expect(calls[2][1]).toMatchObject({
-        action: 'execute-csv-download-steps',
-        payload: { downloadSteps: ['select-period'] },
-      })
-      expect(calls[3][1]).toMatchObject({
-        action: 'execute-csv-download-steps',
-        payload: { downloadSteps: ['display-data'] },
-      })
-      expect(calls[4][1]).toMatchObject({
-        action: 'execute-csv-download-steps',
-        payload: { downloadSteps: ['download-csv'] },
-      })
+      const response = downloadRequest(112, [kind])
+      await vi.advanceTimersByTimeAsync(300)
+      expect(await response).toMatchObject({ success: true, message: expect.stringMatching(/保存.*開始/) })
+      const messages = vi.mocked(chrome.tabs.sendMessage).mock.calls.map(call => call[1] as ChromeMessage)
+      expect(messages).toMatchObject([
+        { action: 'check-connection' },
+        ...steps.flatMap(step => [
+          { action: 'check-csv-download-step', payload: { step } },
+          { action: 'execute-csv-download-steps', payload: { downloadSteps: [step], saveCsvKind: kind } },
+        ]),
+      ])
     })
 
     it('途中の単一ステップが失敗した場合はそのステップ名とエラーを含めて返す', async () => {
@@ -320,16 +317,6 @@ describe('backgroundService characterization', () => {
       expect(Array.from(getService().getState().rakutenTabs)).toContain(305)
       tabRemovedListener(305)
       expect(Array.from(getService().getState().rakutenTabs)).not.toContain(305)
-    })
-  })
-
-  describe('popup の手動ダウンロード', () => {
-    it('CSV保存ボタンの実行応答で完了する', async () => {
-      await sendRuntimeMessage({ action: 'page-ready' }, senderWithTab(401))
-      setTabsSendMessageImpl((_tabId, _message, callback) => callback?.({ success: true }))
-
-      const response = (await downloadRequest(401, ['dividend'])) as DownloadResponse
-      expect(response.success).toBe(true)
     })
   })
 

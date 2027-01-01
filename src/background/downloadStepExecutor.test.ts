@@ -1038,70 +1038,7 @@ describe('コンテンツスクリプト不在時の再読み込み処理', () =
 
 })
 
-describe('groupSteps のグルーピングロジック', () => {
-  it('navigate-to-page/select-tab/display-data は単独の page-transition グループになる', () => {
-    const executor = createExecutor()
-    expect(executor.groupSteps(['navigate-to-page'])).toEqual([
-      { kind: 'page-transition', step: 'navigate-to-page' },
-    ])
-    expect(executor.groupSteps(['select-tab'])).toEqual([
-      { kind: 'page-transition', step: 'select-tab' },
-    ])
-    expect(executor.groupSteps(['display-data'])).toEqual([
-      { kind: 'page-transition', step: 'display-data' },
-    ])
-  })
-
-  it('それ以外の連続ステップは1つの batch グループにまとまる', () => {
-    expect(createExecutor().groupSteps(['select-period', 'download-csv'])).toEqual([
-      { kind: 'batch', steps: ['select-period', 'download-csv'] },
-    ])
-  })
-
-  it('dividend のステップ列は page-transition と batch が交互になる', () => {
-    expect(
-      createExecutor().groupSteps(['navigate-to-page', 'select-period', 'display-data', 'download-csv'])
-    ).toEqual([
-      { kind: 'page-transition', step: 'navigate-to-page' },
-      { kind: 'batch', steps: ['select-period'] },
-      { kind: 'page-transition', step: 'display-data' },
-      { kind: 'batch', steps: ['download-csv'] },
-    ])
-  })
-
-  it('mutualfund のステップ列は select-tab も単独グループになる', () => {
-    expect(
-      createExecutor().groupSteps([
-        'navigate-to-page',
-        'select-tab',
-        'select-period',
-        'display-data',
-        'download-csv',
-      ])
-    ).toEqual([
-      { kind: 'page-transition', step: 'navigate-to-page' },
-      { kind: 'page-transition', step: 'select-tab' },
-      { kind: 'batch', steps: ['select-period'] },
-      { kind: 'page-transition', step: 'display-data' },
-      { kind: 'batch', steps: ['download-csv'] },
-    ])
-  })
-
-  it('空のステップ列は空のグループ列になる', () => {
-    expect(createExecutor().groupSteps([])).toEqual([])
-  })
-
-  it('全ステップで単独グルーピングと isPageTransitionStep が一致する', () => {
-    const steps = ['navigate-to-page', 'select-tab', 'select-period', 'display-data', 'download-csv'] as const
-    for (const step of steps) {
-      if (isPageTransitionStep(step)) {
-        expect(createExecutor().groupSteps([step])).toEqual([{ kind: 'page-transition', step }])
-      } else {
-        expect(createExecutor().groupSteps([step])).toEqual([{ kind: 'batch', steps: [step] }])
-      }
-    }
-  })
-
+describe('ページ遷移の判定', () => {
   it('遷移系は navigate-to-page と select-tab と display-data', () => {
     expect(isPageTransitionStep('navigate-to-page')).toBe(true)
     expect(isPageTransitionStep('select-tab')).toBe(true)
@@ -1109,6 +1046,4 @@ describe('groupSteps のグルーピングロジック', () => {
     expect(isPageTransitionStep('select-period')).toBe(false)
     expect(isPageTransitionStep('download-csv')).toBe(false)
   })
-
-
 })

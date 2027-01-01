@@ -3,7 +3,6 @@ import type { ChromeMessage, CsvDownloadStep, DownloadResponse } from '../types'
 import { CSV_DOWNLOAD_CONFIGS } from '../config/csvDownloadConfigs'
 import { RakutenUtils, DomUtils } from '../utils'
 import { silenceConsole, resetTestDoubles } from '../tests/fixtures'
-import { onExecute } from './rakutenContentScript'
 
 /**
  * ステップ実行の挙動を固定する characterization test。
@@ -41,10 +40,9 @@ describe('rakutenContentScript ステップ実行', () => {
     } as DOMRect)
   }
 
-  // シングルトンのため初期化は1回だけ行い、リスナー参照を保持する
-  beforeAll(() => {
+  beforeAll(async () => {
     vi.spyOn(RakutenUtils, 'isRakutenSecurities').mockReturnValue(true)
-    onExecute()
+    await import('./rakutenContentScript')
     const addListener = vi.mocked(chrome.runtime.onMessage.addListener)
     expect(addListener).toHaveBeenCalled()
     listener = addListener.mock.calls[addListener.mock.calls.length - 1][0] as unknown as Listener

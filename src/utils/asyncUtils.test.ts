@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { sleep, withTimeout, createOneShotWait, waitForTabComplete, sendTabMessageWithTimeout } from './asyncUtils';
+import { sleep, withTimeout, waitForTabComplete, sendTabMessageWithTimeout } from './asyncUtils';
 
 describe('sleep', () => {
   beforeEach(() => {
@@ -58,79 +58,6 @@ describe('withTimeout', () => {
   it('元の Promise が reject した場合、そのエラーを伝播する', async () => {
     const failing = Promise.reject(new Error('元のエラー'));
     await expect(withTimeout(failing, 1000, 'タイムアウト')).rejects.toThrow('元のエラー');
-  });
-});
-
-describe('createOneShotWait', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('finishを呼ぶと上限時間の前に打ち切れる', async () => {
-    const onTimeout = vi.fn();
-    const wait = createOneShotWait(1000, onTimeout);
-    let done = false;
-    wait.finish(() => {
-      done = true;
-    });
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(done).toBe(true);
-    expect(onTimeout).not.toHaveBeenCalled();
-  });
-
-  it('何も起きなければ上限時間で打ち切る', async () => {
-    const onTimeout = vi.fn();
-    createOneShotWait(1000, onTimeout);
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(onTimeout).toHaveBeenCalledTimes(1);
-  });
-
-  it('二重に完了させても一度だけ実行する', async () => {
-    const onTimeout = vi.fn();
-    const wait = createOneShotWait(1000, onTimeout);
-    const done = vi.fn();
-    wait.finish(done);
-    wait.finish(done);
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(done).toHaveBeenCalledTimes(1);
-    expect(onTimeout).not.toHaveBeenCalled();
-  });
-
-  it('取り消したら上限時刻でも何も起きない', async () => {
-    const onTimeout = vi.fn();
-    const wait = createOneShotWait(1000, onTimeout);
-    const done = vi.fn();
-    wait.cancel();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(onTimeout).not.toHaveBeenCalled();
-    expect(done).not.toHaveBeenCalled();
-  });
-
-  it('上限後に完了させても何も起きない', async () => {
-    const onTimeout = vi.fn();
-    const wait = createOneShotWait(1000, onTimeout);
-    const done = vi.fn();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(onTimeout).toHaveBeenCalledTimes(1);
-    wait.finish(done);
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(done).not.toHaveBeenCalled();
-    expect(onTimeout).toHaveBeenCalledTimes(1);
-  });
-
-  it('完了後に取り消しても一度だけ実行する', async () => {
-    const onTimeout = vi.fn();
-    const wait = createOneShotWait(1000, onTimeout);
-    const done = vi.fn();
-    wait.finish(done);
-    wait.cancel();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(done).toHaveBeenCalledTimes(1);
-    expect(onTimeout).not.toHaveBeenCalled();
   });
 });
 
@@ -296,14 +223,18 @@ describe('waitForTabComplete', () => {
     const assertion = expect(pending).rejects.toBe(reason);
     await vi.advanceTimersByTimeAsync(1000);
     await assertion;
+    currentListener()(42, { status: 'complete' });
     expect(chrome.tabs.onUpdated.removeListener).toHaveBeenCalledTimes(1);
   });
 
   it('解決後は上限超過しても何もしない', async () => {
     const reason = new Error('タブの再読み込みがタイムアウトしました');
     const pending = waitForTabComplete(42, 1000, reason);
-    currentListener()(42, { status: 'complete' } as chrome.tabs.OnUpdatedInfo);
+    const listener = currentListener();
+    listener(42, { status: 'complete' });
+    listener(42, { status: 'complete' });
     await pending;
+    expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(1000);
     expect(chrome.tabs.onUpdated.removeListener).toHaveBeenCalledTimes(1);
   });
