@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
+import dividendHtml from '../../e2e/fixtures/rakuten-mock/dividend.html?raw'
 import { CSV_DOWNLOAD_CONFIGS } from './csvDownloadConfigs'
 import type { CsvDownloadType } from '../types'
 
@@ -63,6 +64,16 @@ describe('csvDownloadConfigs セレクター', () => {
       'navigate-to-page',
       'download-csv',
     ])
+  })
+
+  it.each([
+    ['periodRadio', 'label[for="termCdAll"], #termCdAll'],
+    ['displayButton', 'button[onclick*="clickSearch"]'],
+    ['csvButton', 'button[onclick*="csvOutput"]'],
+  ] as const)('dividend の %s が配当金画面の対象を選ぶ', (key, target) => {
+    document.body.innerHTML = dividendHtml
+    const element = findBySelectorGroup(CSV_DOWNLOAD_CONFIGS.dividend.selectors[key])
+    expect(element?.matches(target)).toBe(true)
   })
 
   it('CsvDownloadType の全種類に設定がある', () => {

@@ -1,0 +1,25 @@
+<label class="pcmm-rbtn-normal" for="termCdAll" onclick="dispTermClick('0')">
+  <input class="pcmm-rbtn-normal__input" id="termCdAll" type="radio" name="termCdDividend">
+  <span class="pcmm-typo--regular-lv3">すべて</span>
+</label>
+<button type="button" class="pcmm-btlk-normal" onclick="clickSearch();">
+  <span class="pcmm-btlk__text">この条件で表示する</span>
+</button>
+<button type="button" class="pcmm-btlk-function pcmm-btlk--sm" onclick="csvOutput(); return false;">
+  <span class="pcmm-btlk__icon pcmm-ico sure-icon-csv-outline"></span>
+  <span class="pcmm-btlk__text">CSV保存</span>
+</button>
+<form name="csv" action="/csv/dividendlist" method="post"></form>
+<script>
+  let term;
+  function dispTermClick(value) {
+    term = value;
+  }
+  function clickSearch() {
+    const all = term === '0' && document.getElementById('termCdAll').checked;
+    fetch('/search-dividends', { method: 'POST', body: all ? 'all' : 'current' });
+  }
+  function csvOutput() {
+    document.forms.csv.submit();
+  }
+</script>
