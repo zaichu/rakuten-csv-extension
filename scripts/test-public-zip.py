@@ -14,6 +14,8 @@ with TemporaryDirectory() as temp:
         ]
         assert "tabs" not in manifest.get("permissions", [])
         assert manifest["background"]["service_worker"] in package.namelist()
+        assert b"probe.js" not in package.read(manifest["action"]["default_popup"])
         for name in package.namelist():
+            assert Path(name).name != "probe.js", name
             if name.endswith(".js") or name == "manifest.json":
                 assert b"localhost" not in package.read(name).lower(), name
