@@ -59,7 +59,7 @@ async function withPopup(
     await site.route(`${ORIGIN}/**`, async (route) => {
       const { pathname } = new URL(route.request().url());
       if (pathname === '/search-dividends') {
-        allDividendsReadyAt = route.request().postData() === 'all' ? Date.now() + 4000 : Infinity;
+        allDividendsReadyAt = route.request().postData() === 'all' ? Date.now() + 2000 : Infinity;
         return route.fulfill({ status: 204 });
       }
       if (pathname.startsWith('/csv/')) {
