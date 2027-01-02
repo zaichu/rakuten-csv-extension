@@ -13,13 +13,12 @@ const menu = `
 
 function csvPage(name: string, handler: string, tab = ''): string {
   return `<!doctype html><meta charset="utf-8"><title>${name}</title>${menu}${tab}
-    <label><input type="radio" name="term" id="${name === 'dividendlist' ? 'termCdAll' : 'termCdALL'}">すべて</label>
-    <button type="button" onclick="${name === 'dividendlist' ? 'clickSearch' : 'search'}()">表示する</button>
+    <label><input type="radio" name="term" id="termCdALL">すべて</label>
+    <button type="button" onclick="search()">表示する</button>
     <form name="csv" action="${ORIGIN}/csv/${name}" method="post"></form>
     <button type="button" onclick="${handler}()">CSVで保存</button>
     <script>
       function search() {}
-      function clickSearch() {}
       function ${handler}() { document.forms.csv.submit(); }
     </script>`;
 }
@@ -28,7 +27,8 @@ const pages: Record<string, string> = {
   '/': `<!doctype html><meta charset="utf-8">${menu}`,
   '/stock': csvPage('assetbalance_jp', 'csvOutput'),
   '/fund': csvPage('assetbalance_invst', 'csvDownLoad'),
-  '/dividend': csvPage('dividendlist', 'csvOutput'),
+  '/dividend': `<!doctype html><meta charset="utf-8">${menu}
+    ${readFileSync(join(process.cwd(), 'e2e/fixtures/rakuten-mock/dividend.html'), 'utf8')}`,
   '/gain-stock': csvPage('realized_pl_jp', 'csvDownLoad', `<a href="${ORIGIN}/ass_fu_real_gain_loss.do">投資信託</a>`),
   '/ass_fu_real_gain_loss.do': csvPage('realized_pl_invst', 'csvDownLoad'),
 };
@@ -52,18 +52,29 @@ async function withPopup(
     await context.route(/^https?:/, route => route.abort());
     site.on('request', request => {
       const { pathname } = new URL(request.url());
+      if (pathname === '/search-dividends') requests.push('search-dividends');
       if (pathname.startsWith('/csv/')) requests.push(pathname.slice('/csv/'.length));
     });
+    let allDividendsReadyAt = Infinity;
     await site.route(`${ORIGIN}/**`, async (route) => {
       const { pathname } = new URL(route.request().url());
+      if (pathname === '/search-dividends') {
+        allDividendsReadyAt = route.request().postData() === 'all' ? Date.now() + 4000 : Infinity;
+        return route.fulfill({ status: 204 });
+      }
       if (pathname.startsWith('/csv/')) {
         const name = pathname.slice('/csv/'.length);
+        const full = csv(`${name}.csv`);
+        // 保存要求時点で未更新なら、見出しを残して最後の明細だけを除く。
+        const body = name === 'dividendlist' && Date.now() < allDividendsReadyAt
+          ? full.subarray(0, full.lastIndexOf('\n', -2) + 1)
+          : full;
         // 応答を待たずに次のページへ進むと、このCSVは保存されない
         await new Promise((done) => setTimeout(done, delay));
         return route.fulfill({
           contentType: 'application/octet-stream',
           headers: { 'Content-Disposition': `attachment; filename="${name}.csv"` },
-          body: csv(`${name}.csv`),
+          body,
         });
       }
       return route.fulfill({ contentType: 'text/html; charset=utf-8', body: pages[pathname] ?? '' });
@@ -128,16 +139,40 @@ test('狭い画面で文字を拡大してもダウンロードと失敗通知�
   });
 });
 
-test('ポップアップで複数選ぶと、選んだ種類のCSVがすべて保存される', async () => {
-  await withPopup(700, async ({ openPopup, saved }) => {
-    const popup = await openPopup();
-    const response = await popup.evaluate(async (url) => {
-      const [tab] = await chrome.tabs.query({ url });
-      return chrome.runtime.sendMessage({
-        action: 'download-csv-request',
-        payload: { selectedOptions: ['assetbalance', 'fundbalance', 'dividend', 'domesticstock', 'mutualfund'], tabId: tab.id },
+async function download(popup: Page, selectedOptions: string[]) {
+  return popup.evaluate(async ({ url, selectedOptions }) => {
+    const [tab] = await chrome.tabs.query({ url });
+    return chrome.runtime.sendMessage({
+      action: 'download-csv-request',
+      payload: { selectedOptions, tabId: tab.id },
+    });
+  }, { url: `${ORIGIN}/*`, selectedOptions });
+}
+
+test('配当金の全期間が選択後に外れたら検索も保存もしない', async () => {
+  await withPopup(0, async ({ site, openPopup, saved, requests }) => {
+    await site.addInitScript(() => {
+      document.addEventListener('change', ({ target }) => {
+        if (target instanceof HTMLInputElement && target.id === 'termCdAll' && target.checked) {
+          queueMicrotask(() => {
+            target.checked = false;
+            sessionStorage.setItem('periodCleared', 'yes');
+          });
+        }
       });
-    }, `${ORIGIN}/*`);
+    });
+    const response = await download(await openPopup(), ['dividend']);
+
+    expect(await site.evaluate(() => sessionStorage.getItem('periodCleared'))).toBe('yes');
+    expect(requests).toEqual([]);
+    expect(saved).toEqual([]);
+    expect(response).toMatchObject({ success: false });
+  });
+});
+
+test('ポップアップで複数選ぶと、配当金の全期間検索後の明細を含めてすべて保存される', async () => {
+  await withPopup(700, async ({ openPopup, saved }) => {
+    const response = await download(await openPopup(), ['assetbalance', 'fundbalance', 'dividend', 'domesticstock', 'mutualfund']);
 
     expect(response).toMatchObject({ success: true });
     await expect.poll(() => saved).toEqual(
